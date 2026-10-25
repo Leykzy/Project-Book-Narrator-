@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+# Engine runtime data
+work/
+originals/
+packages/
+models/
+*.db
+# Flutter
+app/build/
+app/.dart_tool/
+.flutter-plugins*
+# Test corpus - large binaries, not source
+samples/
+# OS
+Thumbs.db
+desktop.ini
