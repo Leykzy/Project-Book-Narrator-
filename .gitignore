@@ -1,5 +1,5 @@
 # Python
-.venv/
+.venv*/
 __pycache__/
 *.py[cod]
 # Engine runtime data
