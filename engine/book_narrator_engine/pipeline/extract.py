@@ -209,32 +209,39 @@ def merge_thin_chapters(
     backward instead. No text is ever dropped - a merged chapter's heading survives
     as a heading block inside its host.
     """
-    def flush_backward(out: list[RawChapter], blocks: list[RawBlock], kind: Kind) -> None:
+    def flush_backward(
+        out: list[RawChapter], blocks: list[RawBlock], kind: Kind, title: str
+    ) -> None:
         for existing in reversed(out):
             if existing.kind == kind:
                 existing.blocks.extend(blocks)
                 return
-        out.append(RawChapter(title=_leading_title(blocks), kind=kind, blocks=blocks))
+        # Nowhere to fold into. Keep the held chapters' own title rather than
+        # inventing one from the first heading - deriving it gave Atomic Habits a
+        # front-matter chapter called "Ebook ISBN 9780735211308".
+        out.append(RawChapter(title=title or _leading_title(blocks), kind=kind, blocks=blocks))
 
     out: list[RawChapter] = []
     held: list[RawBlock] = []
     held_kind: Kind | None = None
+    held_title: str = ""
 
     for ch in chapters:
         if held:
             if held_kind == ch.kind:
                 ch.blocks = held + ch.blocks      # forward merge
             else:
-                flush_backward(out, held, held_kind)
-            held, held_kind = [], None
+                flush_backward(out, held, held_kind, held_title)
+            held, held_kind, held_title = [], None, ""
 
         if ch.char_count < min_chars:
             held, held_kind = list(ch.blocks), ch.kind
+            held_title = held_title or ch.title   # the first of a run names the result
             continue
         out.append(ch)
 
     if held:
-        flush_backward(out, held, held_kind)
+        flush_backward(out, held, held_kind, held_title)
     return out
 
 

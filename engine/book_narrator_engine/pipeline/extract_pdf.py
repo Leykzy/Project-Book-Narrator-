@@ -1,0 +1,347 @@
+"""Stage 2a: Extract (digital PDF pages).
+
+PyMuPDF gives text with font size and a bounding box. Font size is what separates a
+heading from a paragraph; the bounding box is what later lets you tap a line on a
+page image to jump there.
+
+The job this file does that the EPUB path never needs is removing page furniture -
+running heads, running feet and page numbers. Those are printed on every page and
+belong to the paper, not the book. Read aloud they are maddening: "Chapter Three.
+Forty-one. Chapter Three. Forty-two."
+
+Furniture is found by REPETITION, not by position. Text near the top of a page is
+not automatically a header - in Atomic Habits the first line at y=75 is ordinary
+prose. What marks furniture is the same text, in the same band, on page after page.
+"""
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+import pymupdf
+
+from .chapters import ChapterPlan
+from .extract import RawBlock, RawChapter, merge_thin_chapters
+
+# Fraction of page height treated as the top and bottom bands.
+#
+# 0.18, not something tighter. Compiler Construction prints its page number at
+# y=98 on a 612pt page - 16% down - so a 12% band missed it completely. The width
+# is safe because membership of a band is only a precondition: what actually marks
+# furniture is recurring across pages at a steady height.
+BAND = 0.18
+# A line must recur in at least this share of pages to count as furniture.
+FURNITURE_SHARE = 0.30
+# Furniture is printed at the same height every time. Slide content that happens to
+# repeat drifts around; a running head does not. Measured in points.
+MAX_POSITION_SPREAD = 12.0
+# Below this many pages there is not enough repetition to judge.
+MIN_PAGES_FOR_FURNITURE = 5
+# A column gutter must be at least this wide, as a percentage of page width.
+GUTTER_MIN_WIDTH = 4
+# ...and its centre must fall in the middle of the page. The blank margins down
+# either side are not gutters.
+GUTTER_SEARCH = (25, 75)
+# A block whose font is this much larger than body text is a heading.
+HEADING_RATIO = 1.18
+# Headings are short. Anything longer is a pull quote or large-set body text.
+HEADING_MAX_CHARS = 120
+
+_DIGITS = re.compile(r"\d+")
+_WS = re.compile(r"\s+")
+# Digits and punctuation only - no letters anywhere.
+_BARE_NUMBER = re.compile(r"[\d\s.,:;()\[\]/\\|-]+")
+
+
+@dataclass
+class _Line:
+    text: str
+    size: float
+    y0: float
+    x0: float
+    bbox: tuple[float, float, float, float]
+
+
+def _normalise_for_repeat(text: str) -> str:
+    """Collapse the varying part of furniture so the constant part can be counted.
+
+    'Page 2 of 14' and 'Page 3 of 14' both become 'page # of #'. A bare page number
+    becomes '#', which is why plain numbers are caught as readily as templates.
+    """
+    return _WS.sub(" ", _DIGITS.sub("#", (text or "").strip().lower())).strip()
+
+
+def _page_lines(page: pymupdf.Page) -> list[_Line]:
+    """Read a page's lines, in VISUAL coordinates.
+
+    PyMuPDF reports geometry in the page's unrotated space. When a page carries a
+    /Rotate of 90 - as every page of the Compiler Construction deck does - that
+    space is turned on its side relative to what a reader sees: text runs down the
+    x axis and a line's "height" is its length. Sorting that by (y, x) reads the
+    page sideways and interleaves unrelated lines into nonsense.
+
+    Mapping each box through the page's rotation matrix puts everything back into
+    the orientation a person sees, so every downstream rule - header and footer
+    bands, column gutters, reading order - can assume ordinary top-to-bottom,
+    left-to-right geometry.
+    """
+    matrix = page.rotation_matrix
+    out: list[_Line] = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            spans = [s for s in line.get("spans", []) if s["text"].strip()]
+            if not spans:
+                continue
+            text = " ".join(s["text"] for s in spans).strip()
+            if not text:
+                continue
+            box = pymupdf.Rect(line["bbox"]) * matrix
+            box.normalize()
+            out.append(
+                _Line(
+                    text=_WS.sub(" ", text),
+                    size=max(s["size"] for s in spans),
+                    y0=box.y0,
+                    x0=box.x0,
+                    bbox=(box.x0, box.y0, box.x1, box.y1),
+                )
+            )
+    return out
+
+
+def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tuple[str, str]]:
+    """Find running heads, feet and page numbers by how often they recur.
+
+    Returns a set of (band, normalised_text) pairs, where band is 'top' or 'bottom'.
+    """
+    if len(page_numbers) < MIN_PAGES_FOR_FURNITURE:
+        return set()
+
+    seen: Counter[tuple[str, str]] = Counter()
+    positions: dict[tuple[str, str], list[float]] = {}
+
+    for n in page_numbers:
+        page = doc[n]
+        height = page.rect.height or 1.0
+        top_cut, bottom_cut = height * BAND, height * (1 - BAND)
+        bands: dict[str, dict[str, float]] = {"top": {}, "bottom": {}}
+        for line in _page_lines(page):
+            if line.y0 <= top_cut:
+                band = "top"
+            elif line.y0 >= bottom_cut:
+                band = "bottom"
+            else:
+                continue
+            key = _normalise_for_repeat(line.text)
+            if key:
+                bands[band].setdefault(key, line.y0)
+        for band, found in bands.items():
+            for text, y in found.items():
+                seen[(band, text)] += 1
+                positions.setdefault((band, text), []).append(y)
+
+    threshold = max(2, int(len(page_numbers) * FURNITURE_SHARE))
+    furniture = set()
+    for key, count in seen.items():
+        if count < threshold:
+            continue
+        ys = positions[key]
+        spread = statistics.pstdev(ys) if len(ys) > 1 else 0.0
+        if spread <= MAX_POSITION_SPREAD:
+            furniture.add(key)
+    return furniture
+
+
+def _body_font_size(doc: pymupdf.Document, page_numbers: list[int]) -> float:
+    """The size most characters are set in. Headings are measured against this."""
+    weights: Counter[float] = Counter()
+    for n in page_numbers[:60]:
+        for line in _page_lines(doc[n]):
+            weights[round(line.size, 1)] += len(line.text)
+    return weights.most_common(1)[0][0] if weights else 12.0
+
+
+def _is_furniture(line: _Line, height: float, furniture: set[tuple[str, str]]) -> bool:
+    top_cut, bottom_cut = height * BAND, height * (1 - BAND)
+    if line.y0 <= top_cut:
+        band = "top"
+    elif line.y0 >= bottom_cut:
+        band = "bottom"
+    else:
+        return False
+    return (band, _normalise_for_repeat(line.text)) in furniture
+
+
+def find_gutter(lines: list[_Line], width: float) -> float | None:
+    """Locate the empty vertical channel between two columns, if there is one.
+
+    Reading a two-column page in plain top-to-bottom order interleaves the columns
+    line by line and produces nonsense: "Factoring out lexical analysis as a
+    separate phase makes Syntactic analysis is complicated enough: grammar for C
+    has around 200 more efficient scanners can be built from REs". Spoken aloud
+    that is gibberish, so the columns have to be separated before anything else.
+
+    Only the middle of the page is considered - the blank margins either side are
+    not gutters.
+    """
+    if width <= 0 or len(lines) < 6:
+        return None
+
+    occupied = [False] * 101
+    for line in lines:
+        start = max(0, min(100, int(line.bbox[0] / width * 100)))
+        end = max(0, min(100, int(line.bbox[2] / width * 100)))
+        for i in range(start, end + 1):
+            occupied[i] = True
+
+    best: tuple[int, int] | None = None
+    run = 0
+    for i, taken in enumerate(occupied):
+        if not taken:
+            run += 1
+            continue
+        if run >= GUTTER_MIN_WIDTH:
+            lo, hi = i - run, i - 1
+            if GUTTER_SEARCH[0] <= (lo + hi) / 2 <= GUTTER_SEARCH[1]:
+                if best is None or (hi - lo) > (best[1] - best[0]):
+                    best = (lo, hi)
+        run = 0
+
+    if best is None:
+        return None
+    return (best[0] + best[1]) / 2 / 100 * width
+
+
+def _reading_order(lines: list[_Line], width: float) -> list[_Line]:
+    """Put lines into the order a person would read them."""
+    gutter = find_gutter(lines, width)
+    if gutter is None:
+        return sorted(lines, key=lambda l: (round(l.y0, 1), l.x0))
+
+    # A line crossing the gutter spans both columns - a title or a full-width
+    # figure caption. These break the page into horizontal bands.
+    spanning = [l for l in lines if l.bbox[0] < gutter < l.bbox[2]]
+    columned = [l for l in lines if not (l.bbox[0] < gutter < l.bbox[2])]
+    spanning.sort(key=lambda l: l.y0)
+
+    boundaries = [l.y0 for l in spanning] + [float("inf")]
+    out: list[_Line] = []
+    low = float("-inf")
+    for index, high in enumerate(boundaries):
+        band = [l for l in columned if low <= l.y0 < high]
+        left = sorted((l for l in band if l.x0 < gutter), key=lambda l: l.y0)
+        right = sorted((l for l in band if l.x0 >= gutter), key=lambda l: l.y0)
+        out.extend(left)
+        out.extend(right)
+        if index < len(spanning):
+            out.append(spanning[index])
+        low = high
+    return out
+
+
+def _blocks_for_page(
+    page: pymupdf.Page,
+    body_size: float,
+    furniture: set[tuple[str, str]],
+    detect_tables: bool = True,
+) -> list[RawBlock]:
+    height = page.rect.height or 1.0
+    lines = [l for l in _page_lines(page) if not _is_furniture(l, height, furniture)]
+    if not lines:
+        return []
+    lines = _reading_order(lines, page.rect.width or 1.0)
+
+    blocks: list[RawBlock] = []
+    buffer: list[_Line] = []
+
+    def flush() -> None:
+        if not buffer:
+            return
+        text = " ".join(l.text for l in buffer).strip()
+        # A paragraph made of nothing but digits is a page or slide number that
+        # escaped furniture detection - it is unreadable aloud and carries no
+        # meaning. Anything with a word in it is kept.
+        if text and not _BARE_NUMBER.fullmatch(text):
+            blocks.append(RawBlock(kind="paragraph", text=text))
+        buffer.clear()
+
+    for line in lines:
+        is_heading = (
+            line.size >= body_size * HEADING_RATIO
+            and len(line.text) <= HEADING_MAX_CHARS
+        )
+        if is_heading:
+            flush()
+            level = 1 if line.size >= body_size * 1.6 else 2
+            blocks.append(RawBlock(kind="heading", text=line.text, level=level))
+        else:
+            buffer.append(line)
+    flush()
+
+    # Tables are read row by row, so they are captured as structure, not flat text.
+    #
+    # This is by far the most expensive thing on the page - around 500ms, against
+    # 1.5ms for the text itself, so over two minutes on a 256 page book. There is no
+    # safe shortcut: an earlier attempt skipped pages that drew few vector graphics,
+    # on the assumption that the finder needs ruled lines. Measuring every page of
+    # the corpus disproved it - ten of the eleven table pages in Compiler
+    # Construction draw nothing at all, because the finder also aligns bare text.
+    # So the only honest options are to pay the cost or to turn detection off, and
+    # that is what the flag is for.
+    if detect_tables:
+        try:
+            for table in page.find_tables().tables:
+                rows = [
+                    [(c or "").strip() for c in row]
+                    for row in table.extract()
+                    if any((c or "").strip() for c in row)
+                ]
+                if len(rows) >= 2:
+                    blocks.append(RawBlock(kind="table", header=rows[0], rows=rows[1:]))
+        except Exception:
+            # Best-effort: a table-finding failure must not cost us the page's text.
+            pass
+
+    for info in page.get_image_info():
+        rect = pymupdf.Rect(info["bbox"])
+        if abs(rect.get_area()) < 10_000:  # decorative rules, bullets, logos
+            continue
+        blocks.append(RawBlock(kind="figure", src=None))
+
+    return blocks
+
+
+def extract_pdf(
+    path: str | Path, plan: ChapterPlan, *, detect_tables: bool = True
+) -> list[RawChapter]:
+    """Extract a digital PDF into chapters of raw blocks, following the chapter plan.
+
+    detect_tables dominates the runtime - roughly 500ms a page against 1.5ms for
+    everything else. Leave it on for real processing, where a couple of minutes is
+    nothing beside synthesis; turn it off for tests and for quick inspection passes
+    that only care about the prose.
+    """
+    doc = pymupdf.open(str(path))
+    try:
+        all_pages = list(range(doc.page_count))
+        furniture = detect_furniture(doc, all_pages)
+        body_size = _body_font_size(doc, all_pages)
+
+        chapters: list[RawChapter] = []
+        for ch in plan.chapters:
+            start = (ch.start_page or 1) - 1
+            end = (ch.end_page or ch.start_page or doc.page_count) - 1
+            blocks: list[RawBlock] = []
+            for n in range(max(0, start), min(end, doc.page_count - 1) + 1):
+                blocks.extend(
+                    _blocks_for_page(doc[n], body_size, furniture, detect_tables)
+                )
+            if blocks:
+                chapters.append(RawChapter(title=ch.title, kind=ch.kind, blocks=blocks))
+
+        return merge_thin_chapters(chapters)
+    finally:
+        doc.close()

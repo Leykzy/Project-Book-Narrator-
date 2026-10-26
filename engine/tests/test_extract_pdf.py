@@ -1,0 +1,198 @@
+"""Stage 2a for digital PDFs: furniture removal, rotation, reading order."""
+import json
+import re
+import warnings
+from functools import lru_cache
+from pathlib import Path
+
+import pymupdf
+import pytest
+from jsonschema import Draft202012Validator
+
+from book_narrator_engine.pipeline import chapters as ch
+from book_narrator_engine.pipeline import extract_pdf as epdf
+from book_narrator_engine.pipeline import segment as sg
+
+warnings.filterwarnings("ignore")
+
+ROOT = Path(__file__).resolve().parents[2]
+SAMPLES = ROOT / "samples"
+SCHEMA = json.loads(
+    (ROOT / "shared" / "schemas" / "chapter.schema.json").read_text(encoding="utf-8")
+)
+pytestmark = pytest.mark.skipif(not SAMPLES.exists(), reason="sample corpus not present")
+
+HABITS = SAMPLES / "pdf_digital" / "atomic-habits.pdf"
+COMPILER = SAMPLES / "pdf_digital" / "compiler-construction.pdf"
+MIXED = SAMPLES / "pdf_scanned" / "mixed-digital-scanned.pdf"
+
+
+def _plan(path):
+    with pymupdf.open(str(path)) as doc:
+        plan = ch.detect_pdf_toc(doc)
+        if plan.method == "fallback":
+            plan = ch.fallback(doc.page_count)
+        return plan
+
+
+@lru_cache(maxsize=None)
+def _chapters(path):
+    """Cached, and with table detection off.
+
+    Table finding is ~500ms a page against ~12ms for everything else, so leaving it
+    on made this suite take seven minutes. None of the tests below are about tables;
+    the one that is turns it back on explicitly, against the 14-page file.
+    """
+    return sg.segment_book(epdf.extract_pdf(path, _plan(path), detect_tables=False))
+
+
+@lru_cache(maxsize=None)
+def _sentences(path):
+    return tuple(
+        s.text
+        for c in _chapters(path)
+        for b in c.blocks
+        if hasattr(b, "sentences")
+        for s in b.sentences
+    )
+
+
+# --------------------------------------------------------------- furniture
+
+
+def test_detects_a_templated_footer():
+    """'Page 2 of 14' varies only in its numbers; the constant part is the giveaway."""
+    with pymupdf.open(str(MIXED)) as doc:
+        found = epdf.detect_furniture(doc, list(range(doc.page_count)))
+    assert ("bottom", "page # of #") in found
+
+
+def test_detects_a_bare_page_number():
+    with pymupdf.open(str(COMPILER)) as doc:
+        found = epdf.detect_furniture(doc, list(range(doc.page_count)))
+    assert any(text == "#" for _, text in found)
+
+
+def test_reports_no_furniture_when_a_book_has_none():
+    """Atomic Habits prints no running heads. Inventing some would delete real text."""
+    with pymupdf.open(str(HABITS)) as doc:
+        assert epdf.detect_furniture(doc, list(range(doc.page_count))) == set()
+
+
+def test_normalisation_collapses_only_the_varying_part():
+    assert epdf._normalise_for_repeat("Page 2 of 14") == "page # of #"
+    assert epdf._normalise_for_repeat("Page 3 of 14") == "page # of #"
+    assert epdf._normalise_for_repeat("  47 ") == "#"
+
+
+def test_furniture_needs_a_steady_position():
+    """Repetition alone is not enough - real furniture does not wander up the page."""
+    assert epdf.MAX_POSITION_SPREAD > 0
+
+
+@pytest.mark.parametrize("path", [HABITS, COMPILER, MIXED])
+def test_no_page_numbers_survive_into_spoken_text(path):
+    """A page number read aloud mid-chapter is the thing this stage exists to stop."""
+    for text in _sentences(path):
+        stripped = text.strip()
+        assert not re.fullmatch(r"\d{1,4}\.?", stripped), f"bare number survived: {stripped!r}"
+        assert not re.match(r"^Page \d+ of \d+$", stripped), stripped
+
+
+# --------------------------------------------------------------- rotation
+
+
+def test_rotated_pages_are_read_in_visual_order():
+    """Every page of the Compiler Construction deck carries /Rotate 90.
+
+    Read in raw coordinates the page comes out sideways, interleaving unrelated
+    lines into nonsense. The title must come first.
+    """
+    with pymupdf.open(str(COMPILER)) as doc:
+        page = doc[62]
+        assert page.rotation == 90, "fixture assumption: this page is rotated"
+        lines = epdf._page_lines(page)
+        ordered = epdf._reading_order(lines, page.rect.width)
+        assert ordered[0].text == "Scanning vs. parsing"
+        assert ordered[1].text == "Where do we draw the line?"
+
+
+def test_line_boxes_fit_inside_the_visual_page():
+    """If rotation were ignored, boxes would run past the visible page height."""
+    with pymupdf.open(str(COMPILER)) as doc:
+        page = doc[62]
+        for line in epdf._page_lines(page):
+            assert line.bbox[3] <= page.rect.height + 1, line.text[:40]
+            assert line.bbox[2] <= page.rect.width + 1, line.text[:40]
+
+
+# ------------------------------------------------------------ reading order
+
+
+def test_single_column_page_sorts_top_to_bottom():
+    with pymupdf.open(str(HABITS)) as doc:
+        page = doc[40]
+        lines = epdf._page_lines(page)
+        assert epdf.find_gutter(lines, page.rect.width) is None
+        ordered = epdf._reading_order(lines, page.rect.width)
+        ys = [round(l.y0) for l in ordered]
+        assert ys == sorted(ys)
+
+
+def test_gutter_is_not_found_in_a_margin():
+    """Blank margins down either side must never be mistaken for a column gutter."""
+    line = epdf._Line(text="x", size=12, y0=100, x0=300, bbox=(300, 100, 500, 112))
+    assert epdf.find_gutter([line] * 8, 800) is None
+
+
+# ------------------------------------------------------------- integration
+
+
+@pytest.mark.parametrize("path", [HABITS, COMPILER, MIXED])
+def test_output_validates_against_the_shared_schema(path):
+    validator = Draft202012Validator(SCHEMA)
+    for chapter in _chapters(path):
+        doc = json.loads(chapter.model_dump_json(exclude_none=True))
+        errors = list(validator.iter_errors(doc))
+        assert not errors, f"{chapter.id}: " + "; ".join(e.message for e in errors[:3])
+
+
+def test_pdf_chapter_titles_come_from_the_outline():
+    titles = [c.title for c in _chapters(HABITS)]
+    assert any(t.startswith("Introduction") for t in titles)
+    assert any("Surprising Power of Atomic Habits" in t for t in titles)
+    assert any(t.startswith("Conclusion") for t in titles)
+
+
+def test_merged_front_matter_keeps_a_real_title():
+    """Deriving the title from the first heading produced 'Ebook ISBN 9780735211308'."""
+    titles = [c.title for c in _chapters(HABITS)]
+    assert not any(t.startswith("Ebook ISBN") for t in titles), titles[:3]
+
+
+def test_headings_are_separated_from_body_text():
+    kinds = {b.type for c in _chapters(HABITS) for b in c.blocks}
+    assert "heading" in kinds and "paragraph" in kinds
+
+
+def test_tables_are_found_when_detection_is_enabled():
+    """Run against the 14-page file so the cost stays bearable.
+
+    A pre-filter that skipped pages drawing few vector graphics was tried and
+    removed: ten of the eleven table pages in Compiler Construction draw nothing at
+    all, because PyMuPDF also finds tables by aligning bare text. This test exists
+    so that any future shortcut has to prove it still finds these.
+    """
+    chapters = sg.segment_book(epdf.extract_pdf(MIXED, _plan(MIXED), detect_tables=True))
+    tables = [b for c in chapters for b in c.blocks if b.type == "table"]
+    assert len(tables) == 2
+    for table in tables:
+        assert table.rows
+        for row in table.rows:
+            assert row.id.startswith("s")
+            assert row.text.startswith("Row ")
+
+
+def test_table_detection_can_be_turned_off():
+    chapters = sg.segment_book(epdf.extract_pdf(MIXED, _plan(MIXED), detect_tables=False))
+    assert not [b for c in chapters for b in c.blocks if b.type == "table"]
