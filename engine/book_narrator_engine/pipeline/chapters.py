@@ -185,13 +185,24 @@ def detect_pdf_toc(doc) -> ChapterPlan:
     top = [t for t in toc if t[0] == 1] or toc
 
     # A PDF outline can point backwards. Atomic Habits lists pages 2, 3, 5, 2, 15 -
-    # the fourth destination resolves before the third. Taken literally that yields a
-    # chapter whose end precedes its start, so each start is clamped to be no earlier
-    # than the one before it.
+    # the Introduction's destination resolves to page 2, behind the Epigraph at 5.
+    #
+    # Two different repairs are needed, and conflating them loses a chapter:
+    #
+    #   raw page < previous  -> the destination is broken. The entry still comes
+    #                           after its predecessor in the outline, so give it the
+    #                           next page rather than colliding with it. Clamping to
+    #                           'previous' instead would make the Introduction share
+    #                           page 5 with the Epigraph, and the merge below would
+    #                           then silently swallow ten pages of Introduction.
+    #
+    #   raw page == previous -> genuinely the same page: a part title and its
+    #                           subtitle. Left equal so the merge collapses them.
     chapters: list[DetectedChapter] = []
-    prev = 1
+    prev = 0
     for i, t in enumerate(top):
-        start = max(1, int(t[2]), prev)
+        raw = max(1, int(t[2]))
+        start = raw if raw >= prev else prev + 1
         prev = start
         chapters.append(
             DetectedChapter(title=clean_title(t[1]) or f"Chapter {i + 1}", start_page=start)

@@ -96,6 +96,30 @@ def test_pdf_toc_ranges_are_always_valid():
         assert len(set(starts)) == len(starts), "no two chapters may start on one page"
 
 
+def test_backwards_outline_pointer_does_not_swallow_a_chapter():
+    """Atomic Habits' Introduction points to page 2, behind the Epigraph at page 5.
+
+    Repairing that by clamping it to page 5 would collide with the Epigraph, and the
+    same-page merge would then discard ten pages of Introduction. It must survive as
+    its own chapter.
+    """
+    with pymupdf.open(str(SAMPLES / "pdf_digital" / "atomic-habits.pdf")) as doc:
+        titles = [c.title for c in ch.detect_pdf_toc(doc).chapters]
+    assert any(t.startswith("Introduction") for t in titles), titles
+    assert any(t == "Epigraph" for t in titles), titles
+
+
+def test_same_page_entries_still_merge():
+    """A part title and its subtitle genuinely share a page and must collapse to one."""
+    with pymupdf.open(str(SAMPLES / "pdf_digital" / "atomic-habits.pdf")) as doc:
+        chapters = ch.detect_pdf_toc(doc).chapters
+    titles = [c.title for c in chapters]
+    assert "The Fundamentals" in titles
+    assert "Why Tiny Changes Make a Big Difference" not in titles, (
+        "the part subtitle should have merged into the part title"
+    )
+
+
 def test_pdf_without_outline_falls_back_and_says_so():
     with pymupdf.open(str(SAMPLES / "pdf_digital" / "compiler-construction.pdf")) as doc:
         assert ch.detect_pdf_toc(doc).method == "fallback"
