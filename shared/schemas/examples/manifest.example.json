@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "book_id": "9f3a1c2e4b5d6a7f8091a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f7",
+  "title": "The Art of War", "author": "Sun Tzu",
+  "cover": { "type": "generated", "palette_seed": 37 },
+  "source": { "type": "epub", "has_page_numbers": false, "chapter_detection": "epub_spine" },
+  "voice": { "engine": "kokoro", "id": "bm_daniel", "label": "Daniel", "accent": "british", "speed": 1.0 },
+  "options": { "footnotes": "read", "figures": "describe", "tables": "rows" },
+  "chapters": [
+    { "n": 1, "id": "ch_001", "title": "Laying Plans",        "duration_ms": 332000, "sentence_count": 61 },
+    { "n": 3, "id": "ch_003", "title": "Attack by Stratagem", "duration_ms": 541000, "sentence_count": 94 }
+  ],
+  "figure_count": 1,
+  "models": { "ocr": null, "figures": "qwen3-vl-2b-q4", "tts": "kokoro-82m" },
+  "segmenter_version": "1.0.0",
+  "created_at": "2026-10-26T01:14:05Z",
+  "package_version": 1
+}

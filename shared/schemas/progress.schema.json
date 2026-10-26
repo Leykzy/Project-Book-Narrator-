@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "booknarrator/progress.schema.json",
+  "title": "progress record",
+  "description": "Where you are in one book. Deliberately NOT inside the .narr package - it syncs on its own, so re-processing a book with a different voice never costs you your place.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["book_id", "chapter", "sid", "position_ms", "updated_at", "device"],
+  "properties": {
+    "book_id":  { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "chapter":  { "type": "integer", "minimum": 1 },
+    "sid": {
+      "description": "The sentence you had reached. This is the durable anchor: changing the voice rewrites every millisecond in the book, but the sentence ids survive, so playback resumes in the right place.",
+      "type": "string", "pattern": "^(b[0-9]+|s[0-9]+|fig_[0-9]{4,})$"
+    },
+    "position_ms": {
+      "description": "Offset within the chapter. A fallback anchor, used when sid can no longer be trusted - see segmenter_version.",
+      "type": "integer", "minimum": 0
+    },
+    "segmenter_version": {
+      "description": "Copied from the manifest at the time this was saved. If the book has since been re-segmented by different Stage 3 rules, the ids have shifted and the app resumes from position_ms instead of landing on the wrong sentence.",
+      "type": "string"
+    },
+    "finished":   { "description": "Set once the last chapter is played to the end. Drives the Finished filter in the library.", "type": "boolean", "default": false },
+    "updated_at": { "description": "UTC. Conflicts resolve by newest wins - the only rule needed when a book is only ever open in one place at a time.", "type": "string", "format": "date-time" },
+    "device":     { "description": "Which device wrote this, e.g. 'phone' or 'pc'. For display and debugging; it plays no part in conflict resolution.", "type": "string" }
+  }
+}

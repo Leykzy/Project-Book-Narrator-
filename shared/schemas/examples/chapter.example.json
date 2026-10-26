@@ -1,0 +1,21 @@
+{
+  "chapter": 3, "id": "ch_003", "title": "Attack by Stratagem",
+  "blocks": [
+    { "type": "heading", "id": "b1", "text": "Attack by Stratagem", "level": 1, "page": 14 },
+    { "type": "paragraph", "id": "b2", "page": 14,
+      "sentences": [
+        { "id": "s1", "text": "Sun Tzu said: In the practical art of war, the best thing of all is to take the enemy's country whole and intact.", "bbox": [72, 140, 520, 168] },
+        { "id": "s2", "text": "Hence to fight and conquer in all your battles is not supreme excellence;", "bbox": [72, 172, 520, 200] },
+        { "id": "s3", "text": "supreme excellence consists in breaking the enemy's resistance without fighting.", "bbox": [72, 204, 520, 232], "notes": ["b5"] }
+      ] },
+    { "type": "table", "id": "b3", "page": 14, "caption": "Comparative strength",
+      "header": ["Situation", "Tactic"],
+      "rows": [
+        { "id": "s4", "cells": ["Ten to one", "Surround"], "text": "Row 1. Situation: Ten to one. Tactic: Surround." },
+        { "id": "s5", "cells": ["Five to one", "Attack"],  "text": "Row 2. Situation: Five to one. Tactic: Attack." }
+      ] },
+    { "type": "figure", "id": "b4", "figure_id": "fig_0001", "page": 14 },
+    { "type": "footnote", "id": "b5", "marker": "1", "page": 14,
+      "sentences": [ { "id": "s6", "text": "Giles notes that this line is the hinge of the whole treatise." } ] }
+  ]
+}

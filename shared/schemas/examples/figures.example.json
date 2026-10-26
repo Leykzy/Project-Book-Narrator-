@@ -1,0 +1,7 @@
+{ "figures": [
+  { "id": "fig_0001", "chapter": 3, "page": 16, "file": "fig_0001.png",
+    "caption": "Diagram of encirclement",
+    "description": "A ring of smaller marks closes around a central block. It shows the formation described in the preceding paragraph, where a force ten times the enemy's surrounds rather than engages.",
+    "status": "done", "model": "qwen3-vl-2b-q4", "edited": false,
+    "image_hash": "aa11bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900" }
+] }

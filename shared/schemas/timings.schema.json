@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "booknarrator/timings.schema.json",
+  "title": "audio/ch_NNN.timings.json",
+  "description": "Every spoken unit in this chapter, in PLAYBACK order, with exact offsets into ch_NNN.opus. This is what drives the live highlight: the player reports a position, the app binary-searches this array, and the matching id is highlighted. Reading order lives in content/ch_NNN.json instead - the two differ wherever a footnote interrupts the flow.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["sid", "kind", "start_ms", "end_ms"],
+    "properties": {
+      "sid": {
+        "description": "Id of the unit being spoken. Three namespaces share this field: block ids (b12) for headings, sentence ids (s212) for paragraph sentences, table rows and footnote sentences, and figure ids (fig_0001) for spoken figure descriptions.",
+        "type": "string",
+        "pattern": "^(b[0-9]+|s[0-9]+|fig_[0-9]{4,})$"
+      },
+      "kind": {
+        "description": "What sort of unit this is, stated outright so the UI never has to parse the id prefix. The reader uses it to switch presentation - a figure shows the FIGURE / SPEAKING NOW card, a footnote is styled apart from body text.",
+        "enum": ["heading", "sentence", "figure", "footnote", "table_row"]
+      },
+      "start_ms": { "type": "integer", "minimum": 0 },
+      "end_ms":   { "type": "integer", "minimum": 0 }
+    }
+  },
+  "$comment": "Offsets are measured against the DECODED chapter audio, not the sum of the raw clips before encoding. The encoder adds its own delay and padding, so summing pre-encode clip lengths drifts by a few milliseconds per chapter. Stage 5 decodes the finished file once and writes these numbers from it. Entries are sorted by start_ms and never overlap, which is what makes binary search valid."
+}

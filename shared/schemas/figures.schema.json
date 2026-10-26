@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "booknarrator/figures.schema.json",
+  "title": "figures/figures.json",
+  "description": "Every figure in the book, with the spoken description generated in Stage 4. One file per book, not per chapter.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["figures"],
+  "properties": {
+    "figures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "chapter", "file", "status"],
+        "properties": {
+          "id":      { "type": "string", "pattern": "^fig_[0-9]{4,}$" },
+          "chapter": { "type": "integer", "minimum": 1 },
+          "page":    { "type": "integer", "minimum": 1 },
+          "file":    { "description": "Filename inside figures/, e.g. fig_0001.png", "type": "string" },
+          "caption": { "description": "The caption as printed, if there was one.", "type": ["string", "null"] },
+          "description": {
+            "description": "The spoken description: 2-4 sentences, no markdown, no 'this image shows' filler. Null while status is 'pending' or 'skipped'.",
+            "type": ["string", "null"]
+          },
+          "status": {
+            "description": "'done' - described. 'pending' - the phone's offline engine met this figure and only has the caption; the PC fills it in on the next sync. 'skipped' - too small or decorative to be worth describing.",
+            "enum": ["done", "pending", "skipped"]
+          },
+          "model": { "description": "Which model wrote the description, so 'Redo' can tell you what it used and a better model can trigger a re-run.", "type": ["string", "null"] },
+          "edited": {
+            "description": "True when you edited the text by hand on the desktop. Regeneration must not silently overwrite an edited description.",
+            "type": "boolean", "default": false
+          },
+          "image_hash": {
+            "description": "SHA-256 of the cropped image. Stage 4 is cached on this, so the same diagram appearing twice is only described once.",
+            "type": "string", "pattern": "^[0-9a-f]{64}$"
+          },
+          "bbox": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+        }
+      }
+    }
+  }
+}

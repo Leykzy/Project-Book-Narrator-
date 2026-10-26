@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "booknarrator/manifest.schema.json",
+  "title": "manifest.json",
+  "description": "Book-level metadata. One per .narr package, at the archive root. Everything the Library and book-detail screens need without unzipping the rest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format_version", "book_id", "title", "source", "voice", "options",
+               "chapters", "models", "segmenter_version", "created_at", "package_version"],
+  "properties": {
+    "format_version": {
+      "description": "Package layout version. Bumped only when the shape of the .narr archive changes, so an old app can refuse a package it cannot read.",
+      "type": "integer", "minimum": 1
+    },
+    "book_id": {
+      "description": "SHA-256 of the original file, lowercase hex. Same file imported twice is the same book.",
+      "type": "string", "pattern": "^[0-9a-f]{64}$"
+    },
+    "title":  { "type": "string", "minLength": 1 },
+    "author": { "type": ["string", "null"] },
+
+    "cover": {
+      "description": "Cover artwork. 'extracted' means cover.jpg exists in the package. 'generated' means the app draws a typographic cover from title, author and the palette seed.",
+      "type": "object", "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["extracted", "generated"] },
+        "file": { "description": "Present only when type is 'extracted'.", "type": "string" },
+        "palette_seed": {
+          "description": "Stable 0-255 seed derived from book_id, so a generated cover keeps the same colour on every device and every re-process.",
+          "type": "integer", "minimum": 0, "maximum": 255
+        }
+      }
+    },
+
+    "source": {
+      "description": "Where the book came from and what the pipeline had to do to it.",
+      "type": "object", "additionalProperties": false,
+      "required": ["type", "has_page_numbers"],
+      "properties": {
+        "type": { "enum": ["epub", "pdf", "images"] },
+        "pages": { "description": "Total pages. Absent for EPUB.", "type": "integer", "minimum": 1 },
+        "ocr_pages": { "description": "How many pages needed OCR. 0 means the text layer was good throughout.", "type": "integer", "minimum": 0 },
+        "has_page_numbers": {
+          "description": "False for EPUB. The reader hides all page chrome when this is false, instead of inventing a page number.",
+          "type": "boolean"
+        },
+        "chapter_detection": {
+          "description": "Which rung of the chapter-detection ladder produced the chapter list. 'fallback' means no structure was found and chapters are fixed page spans - worth surfacing in the UI before a long listen.",
+          "enum": ["epub_spine", "pdf_toc", "font_heuristic", "layout_model", "fallback"]
+        }
+      }
+    },
+
+    "voice": {
+      "type": "object", "additionalProperties": false,
+      "required": ["engine", "id"],
+      "properties": {
+        "engine": { "enum": ["kokoro", "chatterbox"] },
+        "id":     { "description": "Kokoro voice id (e.g. bm_daniel) or the name of a cloned Chatterbox voice.", "type": "string" },
+        "label":  { "description": "Display name for the UI, e.g. 'Daniel'.", "type": "string" },
+        "accent": { "enum": ["british", "american", "other"] },
+        "speed":  { "description": "Speed baked into synthesis. Normally 1.0 - playback speed is a listening control, not a property of the audio.", "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 }
+      }
+    },
+
+    "options": {
+      "description": "Processing choices that are BAKED INTO THE AUDIO. The phone can only display these because they travel here; it cannot change them without the PC re-processing the book.",
+      "type": "object", "additionalProperties": false,
+      "required": ["footnotes", "figures", "tables"],
+      "properties": {
+        "footnotes": { "enum": ["read", "skip"] },
+        "figures":   { "enum": ["describe", "caption_only", "skip"] },
+        "tables":    { "enum": ["rows", "skip"] }
+      }
+    },
+
+    "chapters": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["n", "id", "title", "duration_ms"],
+        "properties": {
+          "n":     { "description": "1-based chapter number as shown in the UI.", "type": "integer", "minimum": 1 },
+          "id":    { "description": "Filename stem for this chapter's content and audio, e.g. 'ch_001' -> content/ch_001.json, audio/ch_001.opus. Stored explicitly so Python and Dart never have to agree on a format string.", "type": "string", "pattern": "^ch_[0-9]{3,}$" },
+          "title": { "type": "string" },
+          "duration_ms":    { "type": "integer", "minimum": 0 },
+          "sentence_count": { "type": "integer", "minimum": 0 },
+          "start_page":     { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+
+    "figure_count": { "type": "integer", "minimum": 0 },
+
+    "models": {
+      "description": "Exact models used. Lets the desktop app offer a re-run when a better model is installed, and explains an odd description after the fact.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "ocr":     { "type": ["string", "null"] },
+        "figures": { "type": ["string", "null"] },
+        "tts":     { "type": "string" }
+      }
+    },
+
+    "segmenter_version": {
+      "description": "Version of the Stage 3 rules that produced the sentence IDs. If a saved progress record carries a different value, its sid can no longer be trusted and the app falls back to position_ms. This is what keeps 'never lose your place' honest across engine upgrades.",
+      "type": "string"
+    },
+
+    "created_at": { "type": "string", "format": "date-time" },
+    "package_version": {
+      "description": "Incremented every time this book is re-packaged (new voice, redone figure, better OCR). The phone downloads again when the server's number is higher than its own.",
+      "type": "integer", "minimum": 1
+    }
+  }
+}
