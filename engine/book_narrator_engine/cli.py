@@ -164,5 +164,66 @@ def process(
     )
 
 
+@app.command()
+def speak(
+    source: Path = typer.Argument(..., exists=True, readable=True),
+    voice: str = typer.Option("bm_daniel", help="Kokoro voice id, e.g. bm_daniel."),
+    chapters: str = typer.Option(
+        "", help="Which chapters, e.g. '3' or '1-5'. Default: all of them."
+    ),
+    work: Path = typer.Option(Path("work")),
+    workers: int = typer.Option(0, help="Parallel synthesis threads. 0 = half your cores."),
+) -> None:
+    """Synthesise chapters to Opus plus timings.
+
+    Roughly 1.7x realtime on this machine, so a full book is an overnight job.
+    Pass --chapters to render just one and listen before committing to all of it.
+    """
+    from .engines.tts import KokoroEngine
+    from .pipeline.synthesize import synthesize_chapter
+
+    fmt = ingest_mod.detect_format(source)
+    result = ingest_mod.ingest(source, work)
+    plan = _plan_for(source, fmt)
+    all_chapters = segment_mod.segment_book(_extract(source, fmt, plan, detect_tables=True))
+
+    wanted = all_chapters
+    if chapters:
+        lo, _, hi = chapters.partition("-")
+        lo_n, hi_n = int(lo), int(hi or lo)
+        wanted = [c for c in all_chapters if lo_n <= c.chapter <= hi_n]
+    if not wanted:
+        console.print(f"[red]No chapters matched {chapters!r}.[/]")
+        raise typer.Exit(1)
+
+    out = work / result.book_id / "audio"
+    out.mkdir(parents=True, exist_ok=True)
+
+    console.print(f"[bold]{source.name}[/]  voice {voice}  {len(wanted)} chapter(s)")
+    engine = KokoroEngine()  # loaded once and reused across chapters
+    total_audio = total_wall = 0.0
+    for chapter in wanted:
+        started = time.time()
+        res = synthesize_chapter(
+            chapter, out, voice=voice, engine=engine,
+            workers=workers or None,
+        )
+        wall = time.time() - started
+        total_audio += res.duration_ms / 1000
+        total_wall += wall
+        note = f"  [yellow]{len(res.skipped)} skipped[/]" if res.skipped else ""
+        console.print(
+            f"  {chapter.id}  {res.units:>4} units  "
+            f"{res.duration_ms / 1000 / 60:5.1f} min audio  "
+            f"in {wall / 60:4.1f} min  ({res.duration_ms / 1000 / wall:.2f}x){note}"
+        )
+
+    console.print(
+        f"\n[green]done[/] {total_audio / 60:.1f} min of audio in "
+        f"{total_wall / 60:.1f} min  ({total_audio / max(total_wall, 1):.2f}x realtime)"
+    )
+    console.print(f"  {out}")
+
+
 if __name__ == "__main__":
     app()
