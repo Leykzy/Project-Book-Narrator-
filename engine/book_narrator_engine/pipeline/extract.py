@@ -22,12 +22,20 @@ import ebooklib
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
 from ebooklib import epub
 
-# EPUB content is XHTML, so bs4 suggests the XML parser. We deliberately use the
-# HTML one: it ignores the xmlns declaration, which keeps plain find("body") and
-# find_all("p") working, and it tolerates the malformed markup that turns up in
-# real-world EPUBs. We only ever read p / h1-h6 / table / img, where the
-# difference does not matter.
-warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
+
+def _soup(markup: bytes | str) -> BeautifulSoup:
+    """Parse EPUB content as HTML, on purpose.
+
+    EPUB content is XHTML, so bs4 advises the XML parser. The HTML parser is the
+    better choice here: it ignores the xmlns declaration, which keeps plain
+    find("body") and find_all("p") working, and it tolerates the malformed markup
+    real EPUBs contain. We only read p / h1-h6 / table / img, where the distinction
+    does not matter - so the advisory warning is suppressed at the call site rather
+    than globally, which keeps it suppressed under pytest too.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+        return BeautifulSoup(markup, "lxml")
 
 from .chapters import ChapterPlan, DetectedChapter, Kind
 
@@ -245,7 +253,7 @@ def extract_epub(path, plan: ChapterPlan) -> list[RawChapter]:
     order: list[str] = []
     for item in book.get_items_of_type(ebooklib.ITEM_DOCUMENT):
         key = _norm(item.get_name())
-        docs[key] = BeautifulSoup(item.get_content(), "lxml")
+        docs[key] = _soup(item.get_content())
         order.append(key)
 
     # Which anchors does each document need to be split at, and in TOC order?
