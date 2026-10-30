@@ -168,6 +168,11 @@ def process(
 def speak(
     source: Path = typer.Argument(..., exists=True, readable=True),
     voice: str = typer.Option("bm_daniel", help="Kokoro voice id, e.g. bm_daniel."),
+    commentary_voice: str = typer.Option(
+        "", "--commentary-voice",
+        help="Second voice for bracketed editorial asides, e.g. bm_lewis. "
+             "Half of Giles's Art of War is his commentary, not Sun Tzu.",
+    ),
     chapters: str = typer.Option(
         "", help="Which chapters, e.g. '3' or '1-5'. Default: all of them."
     ),
@@ -207,6 +212,7 @@ def speak(
         res = synthesize_chapter(
             chapter, out, voice=voice, engine=engine,
             workers=workers or None,
+            commentary_voice=commentary_voice or None,
         )
         wall = time.time() - started
         total_audio += res.duration_ms / 1000

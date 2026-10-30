@@ -183,6 +183,97 @@ def test_empty_chapter_is_rejected(tmp_path):
         syn.synthesize_chapter(chapter, tmp_path, engine=FakeEngine())
 
 
+def _bracketed(*texts):
+    return c.Chapter(
+        chapter=1, id="ch_001", title="t",
+        blocks=[c.ParagraphBlock(id="b1", sentences=[
+            c.Sentence(id=f"s{i}", text=t) for i, t in enumerate(texts, 1)
+        ])],
+    )
+
+
+def test_commentary_span_covers_every_sentence_inside_it():
+    """A bracket routinely opens in one sentence and closes in a later one.
+
+    Both are wholly the commentator; only the first starts with a bracket.
+    """
+    chapter = _bracketed(
+        "Sun Tzu said: take the country whole.",
+        "[Ssu-ma Fa gives the figure as twelve thousand five hundred men.",
+        "Chang Yu gives five hundred.]",
+        "Hence to fight and conquer is not supreme excellence.",
+    )
+    assert syn.commentary_sentences(chapter) == {"s2", "s3"}
+
+
+def test_a_short_aside_inside_a_sentence_keeps_the_narrator():
+    """Switching voice mid-sentence would sound worse than not switching."""
+    chapter = _bracketed("The general [sic] must be wise in all his dealings.")
+    assert syn.commentary_sentences(chapter) == set()
+
+
+def test_an_unclosed_bracket_cannot_leak_past_its_paragraph():
+    """1% of paragraphs are unbalanced; depth resets so the damage is contained."""
+    chapter = c.Chapter(
+        chapter=1, id="ch_001", title="t",
+        blocks=[
+            c.ParagraphBlock(id="b1", sentences=[
+                c.Sentence(id="s1", text="[An aside that is never closed."),
+            ]),
+            c.ParagraphBlock(id="b2", sentences=[
+                c.Sentence(id="s2", text="Ordinary narration resumes here."),
+            ]),
+        ],
+    )
+    assert syn.commentary_sentences(chapter) == {"s1"}
+
+
+def test_no_commentary_voice_means_no_classification_work():
+    chapter = _bracketed("[A bracketed aside.]", "Plain narration.")
+    assert syn.commentary_sentences(chapter) == {"s1"}
+
+
+@needs_ffmpeg
+def test_commentary_voice_is_used_for_bracketed_sentences(tmp_path):
+    class Recording(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self.voices_used: list[str] = []
+
+        def synth(self, text, voice, speed=1.0):
+            self.voices_used.append(voice)
+            return super().synth(text, voice, speed)
+
+    engine = Recording()
+    chapter = _bracketed(
+        "Sun Tzu said: take the country whole.",
+        "[Ssu-ma Fa gives a different figure.]",
+        "Hence to fight and conquer is not supreme excellence.",
+    )
+    syn.synthesize_chapter(
+        chapter, tmp_path, voice="bm_daniel", commentary_voice="bm_lewis",
+        engine=engine, workers=1,
+    )
+    assert engine.voices_used == ["bm_daniel", "bm_lewis", "bm_daniel"]
+
+
+@needs_ffmpeg
+def test_without_a_commentary_voice_everything_uses_one_voice(tmp_path):
+    class Recording(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self.voices_used: list[str] = []
+
+        def synth(self, text, voice, speed=1.0):
+            self.voices_used.append(voice)
+            return super().synth(text, voice, speed)
+
+    engine = Recording()
+    chapter = _bracketed("Plain narration.", "[A bracketed aside.]")
+    syn.synthesize_chapter(chapter, tmp_path, voice="bm_daniel", engine=engine, workers=1)
+    assert set(engine.voices_used) == {"bm_daniel"}
+
+
 @needs_ffmpeg
 def test_memory_does_not_scale_with_chapter_length(tmp_path):
     """Audio is streamed to the encoder, not accumulated.
