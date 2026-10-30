@@ -77,19 +77,39 @@ def _ffprobe_duration_ms(path: Path) -> int | None:
         return None
 
 
-def _encode_opus(pcm: np.ndarray, out_path: Path, sample_rate: int) -> None:
-    """Pipe raw float samples straight into ffmpeg - no intermediate WAV."""
+def _opus_encoder(out_path: Path, sample_rate: int) -> subprocess.Popen:
+    """Start ffmpeg reading raw float samples from stdin.
+
+    Opened as a stream rather than handed one finished buffer. Building the whole
+    chapter in memory first needed about four copies of it - the clip list, the
+    concatenation, an astype copy and a tobytes copy - roughly 270MB for a twelve
+    minute chapter, growing with chapter length. That ran out of memory on a
+    machine with browsers open. Streaming holds one batch at a time instead.
+    """
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
+    return subprocess.Popen(
         [_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
          "-f", "f32le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
          "-c:a", "libopus", "-b:a", OPUS_BITRATE, "-vbr", "on",
          "-application", "voip", str(out_path)],
-        input=pcm.astype(np.float32).tobytes(),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
+
+
+def _finish_encoder(proc: subprocess.Popen) -> None:
+    proc.stdin.close()
+    _, err = proc.communicate()
     if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode()[:400]}")
+        raise RuntimeError(f"ffmpeg failed: {err.decode(errors='replace')[:400]}")
+
+
+def _encode_opus(pcm: np.ndarray, out_path: Path, sample_rate: int) -> None:
+    """Encode one finished array. Kept for tests and short one-off clips."""
+    proc = _opus_encoder(out_path, sample_rate)
+    proc.stdin.write(np.ascontiguousarray(pcm, dtype=np.float32).tobytes())
+    _finish_encoder(proc)
 
 
 def _text_for(sid: str, kind: str, text: str, figures: dict[str, str]) -> str | None:
@@ -133,33 +153,43 @@ def synthesize_chapter(
     if not jobs:
         raise ValueError(f"{chapter.id} has nothing to speak")
 
-    # ONNX Runtime releases the GIL during inference, so threads give real
-    # concurrency here without a second copy of the model in memory.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        clips = list(pool.map(lambda j: engine.synth(j[2], voice, speed), jobs))
-
     gap = silence(GAP_SECONDS, engine.sample_rate)
-    pieces: list[np.ndarray] = []
+    gap_bytes = gap.tobytes()
     spans: list[tuple[str, str, int, int]] = []  # sid, kind, start_sample, end_sample
     cursor = 0
-    for (sid, kind, _), clip in zip(jobs, clips):
-        if clip.size == 0:
-            skipped.append(sid)
-            continue
-        pieces.append(clip)
-        spans.append((sid, kind, cursor, cursor + clip.size))
-        cursor += clip.size
-        pieces.append(gap)
-        cursor += gap.size
-
-    pcm = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
 
     audio_path = out_dir / f"{chapter.id}.opus"
-    _encode_opus(pcm, audio_path, engine.sample_rate)
+    encoder = _opus_encoder(audio_path, engine.sample_rate)
+
+    # Synthesised in batches rather than all at once. ONNX Runtime releases the GIL
+    # during inference so threads give real concurrency, but holding every clip for
+    # a whole chapter is what exhausted memory before - a batch is bounded.
+    batch_size = max(workers * 4, 8)
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for start in range(0, len(jobs), batch_size):
+                batch = jobs[start : start + batch_size]
+                clips = list(pool.map(lambda j: engine.synth(j[2], voice, speed), batch))
+                for (sid, kind, _), clip in zip(batch, clips):
+                    if clip.size == 0:
+                        skipped.append(sid)
+                        continue
+                    encoder.stdin.write(
+                        np.ascontiguousarray(clip, dtype=np.float32).tobytes()
+                    )
+                    spans.append((sid, kind, cursor, cursor + clip.size))
+                    cursor += clip.size
+                    encoder.stdin.write(gap_bytes)
+                    cursor += gap.size
+                del clips
+    except BaseException:
+        encoder.kill()
+        raise
+    _finish_encoder(encoder)
 
     # Measure what was actually produced. If the encoder's framing shifted the
     # length, scale the boundaries to match rather than trusting the raw sums.
-    raw_ms = int(round(pcm.size / engine.sample_rate * 1000))
+    raw_ms = int(round(cursor / engine.sample_rate * 1000))
     encoded_ms = _ffprobe_duration_ms(audio_path) or raw_ms
     scale = 1.0
     if raw_ms and abs(encoded_ms - raw_ms) > DRIFT_TOLERANCE_MS:

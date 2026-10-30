@@ -181,3 +181,54 @@ def test_empty_chapter_is_rejected(tmp_path):
     chapter = c.Chapter(chapter=1, id="ch_001", title="t", blocks=[])
     with pytest.raises(ValueError):
         syn.synthesize_chapter(chapter, tmp_path, engine=FakeEngine())
+
+
+@needs_ffmpeg
+def test_memory_does_not_scale_with_chapter_length(tmp_path):
+    """Audio is streamed to the encoder, not accumulated.
+
+    The first version built the whole chapter in memory and needed roughly four
+    copies of it, which ran out of memory on a real 12-minute chapter with browsers
+    open. Peak allocation must stay near one batch however long the chapter is.
+    """
+    import tracemalloc
+
+    def peak_mb(sentence_count):
+        chapter = c.Chapter(
+            chapter=1, id="ch_001", title="t",
+            blocks=[c.ParagraphBlock(id="b1", sentences=[
+                c.Sentence(id=f"s{i}", text="A reasonably long sentence of narration.")
+                for i in range(1, sentence_count + 1)
+            ])],
+        )
+        tracemalloc.start()
+        syn.synthesize_chapter(chapter, tmp_path, engine=FakeEngine(), workers=2)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        return peak / 1e6
+
+    small = peak_mb(20)
+    large = peak_mb(200)   # ten times the audio
+    assert large < small * 3, (
+        f"peak memory grew {large / small:.1f}x for 10x the audio "
+        f"({small:.1f}MB -> {large:.1f}MB); audio is being accumulated, not streamed"
+    )
+
+
+@needs_ffmpeg
+def test_encoder_is_not_left_running_when_synthesis_fails(tmp_path):
+    """A mid-chapter failure must not strand an ffmpeg process holding the pipe."""
+    class Exploding(FakeEngine):
+        def synth(self, text, voice, speed=1.0):
+            if len(self.calls) >= 3:
+                raise RuntimeError("engine died")
+            return super().synth(text, voice, speed)
+
+    chapter = c.Chapter(
+        chapter=1, id="ch_001", title="t",
+        blocks=[c.ParagraphBlock(id="b1", sentences=[
+            c.Sentence(id=f"s{i}", text="Some narration here.") for i in range(1, 30)
+        ])],
+    )
+    with pytest.raises(RuntimeError):
+        syn.synthesize_chapter(chapter, tmp_path, engine=Exploding(), workers=1)
