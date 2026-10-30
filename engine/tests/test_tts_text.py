@@ -80,8 +80,33 @@ def test_urls_and_emails_are_not_spelled_out():
     assert "an email address" in normalise("Write to a@b.com please.")
 
 
-def test_leading_enumerator_is_announced_and_capitalised():
-    assert normalise("1. Sun Tzu said this.").startswith("One. Sun Tzu")
+def test_verse_numbers_are_silent_by_default():
+    """Giles numbers every paragraph of The Art of War. Announcing each one breaks
+    the spell, and the reader still shows the number on the page, so nothing is
+    lost by leaving it out of the audio."""
+    assert normalise("1. Sun Tzu said this.") == "Sun Tzu said this."
+    assert normalise("IV. The general must be wise.") == "The general must be wise."
+    assert normalise("(3) Consider the ground.") == "Consider the ground."
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        ("skip", "Sun Tzu said this."),
+        ("point", "Point one. Sun Tzu said this."),
+        ("number", "One. Sun Tzu said this."),
+    ],
+)
+def test_enumerator_mode_is_switchable(mode, expected):
+    assert normalise("1. Sun Tzu said this.", enumerators=mode) == expected
+
+
+def test_a_year_opening_a_sentence_is_not_an_enumerator():
+    assert "eighteen fifty-nine" in normalise("1859. A notable year.")
+
+
+def test_a_chapter_heading_keeps_its_numeral():
+    assert normalise("Chapter III. Attack by Stratagem.").startswith("Chapter 3.")
 
 
 def test_empty_input_is_safe():

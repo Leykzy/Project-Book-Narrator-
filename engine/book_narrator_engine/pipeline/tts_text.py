@@ -136,7 +136,44 @@ _SYMBOLS = [
 ]
 
 
-def normalise(text: str, *, expand_years: bool = True) -> str:
+# A verse or paragraph number opening a line: "1. ", "12) ", "IV. "
+_LEADING_ENUMERATOR = re.compile(
+    r"^\s*\(?(\d{1,3}|[IVXLCDM]{1,7})[.)]\s+(?=\S)"
+)
+
+# What to do with that number when speaking.
+#
+#   "skip"   drop it. The reader still shows it on the page, so nothing is lost -
+#            and the voice reads continuous prose the way the book is meant to
+#            sound. This is the default: in The Art of War, Meditations and The
+#            Republic every paragraph is numbered, and announcing each one breaks
+#            the spell completely.
+#   "point"  say "Point one." Useful when the numbering carries real meaning, as
+#            in a list of steps.
+#   "number" say "One." - the original behaviour, kept so the change is reversible.
+ENUMERATOR_MODE = "skip"
+
+
+def _apply_enumerator(text: str, mode: str) -> str:
+    match = _LEADING_ENUMERATOR.match(text or "")
+    if not match:
+        return text
+    rest = text[match.end():]
+    if mode == "skip":
+        return rest
+    token = match.group(1)
+    value = int(token) if token.isdigit() else (roman_to_int(token) or 0)
+    if not value:
+        return rest
+    spoken = _three_digit(value)
+    if mode == "point":
+        return f"Point {spoken}. {rest}"
+    return f"{spoken.capitalize()}. {rest}"
+
+
+def normalise(
+    text: str, *, expand_years: bool = True, enumerators: str | None = None
+) -> str:
     """Rewrite one sentence into the form a TTS voice should read.
 
     Never call this on text destined for the screen - the display form must stay
@@ -144,7 +181,7 @@ def normalise(text: str, *, expand_years: bool = True) -> str:
     """
     if not text:
         return ""
-    out = text
+    out = _apply_enumerator(text, enumerators or ENUMERATOR_MODE)
 
     out = _URL.sub("a web link", out)
     out = _EMAIL.sub("an email address", out)
@@ -165,13 +202,5 @@ def normalise(text: str, *, expand_years: bool = True) -> str:
         out = pattern.sub(replacement, out)
     for pattern, replacement in _SYMBOLS:
         out = pattern.sub(replacement, out)
-
-    # Leading enumerators read better as an announced number than a bare digit.
-    # Capitalised, because it opens the sentence.
-    out = re.sub(
-        r"^\s*(\d{1,3})\.\s+",
-        lambda m: f"{_three_digit(int(m.group(1))).capitalize()}. ",
-        out,
-    )
 
     return " ".join(out.split())
