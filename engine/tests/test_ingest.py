@@ -16,6 +16,7 @@ pytestmark = pytest.mark.skipif(not SAMPLES.exists(), reason="sample corpus not 
 EPUB = SAMPLES / "epub" / "art-of-war.epub"
 DIGITAL_PDF = SAMPLES / "pdf_digital" / "atomic-habits.pdf"
 SCANNED_PDF = SAMPLES / "pdf_scanned" / "scanned-no-text-layer.pdf"
+COMPILER_PDF = SAMPLES / "pdf_digital" / "compiler-construction.pdf"
 
 
 def test_detects_formats():
@@ -39,6 +40,43 @@ def test_garbage_ratio_flags_a_broken_text_layer():
 def test_scanned_page_routes_to_ocr():
     with pymupdf.open(SCANNED_PDF) as doc:
         assert ing.route_page(doc[0]).route == "ocr"
+
+
+def test_real_word_count_ignores_stray_glyphs():
+    # "be" is two letters; the pattern wants three, so short words do not count.
+    assert ing.real_word_count("the general must be wise") == 4
+    assert ing.real_word_count("a \x05 b \x06 1 2 3") == 0
+    assert ing.real_word_count("") == 0
+
+
+def test_broken_font_encoding_does_not_trigger_ocr():
+    """A LaTeX deck sets BNF brackets in a maths font with no Unicode mapping.
+
+    They extract as C0 control codes, so the page reads ~13% "garbage" - but every
+    actual word comes through perfectly. OCR would be slower AND worse than the
+    text already in the file, so what decides it is how much prose survived.
+    """
+    with pymupdf.open(COMPILER_PDF) as doc:
+        decision = ing.route_page(doc[16])  # p17: 33 real words, 13% control codes
+        assert decision.garbage_ratio > ing.MAX_GARBAGE
+        assert decision.route == "extract", decision.reason
+        assert "readable words" in decision.reason
+
+
+def test_a_diagram_page_with_no_prose_still_goes_to_ocr():
+    """The same book's diagram pages keep only a handful of words - those do need OCR."""
+    with pymupdf.open(COMPILER_PDF) as doc:
+        decision = ing.route_page(doc[29])  # p30: 4 real words
+        assert decision.route == "ocr", decision.reason
+
+
+def test_the_word_test_only_applies_when_the_layer_looks_broken():
+    """A clean page with few words - a part divider - must not be sent to OCR."""
+    with pymupdf.open(DIGITAL_PDF) as doc:
+        decision = ing.route_page(doc[50])  # 'THE 1ST LAW / Make It Obvious'
+        assert decision.garbage_ratio == 0.0
+        assert ing.real_word_count(doc[50].get_text()) < ing.MIN_REAL_WORDS
+        assert decision.route == "extract"
 
 
 def test_short_but_clean_page_is_extracted_not_ocred():

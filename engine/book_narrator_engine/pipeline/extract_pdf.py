@@ -52,6 +52,11 @@ HEADING_MAX_CHARS = 120
 
 _DIGITS = re.compile(r"\d+")
 _WS = re.compile(r"\s+")
+# Control codes left behind when a font's encoding was never mapped to Unicode.
+# A LaTeX deck's BNF brackets come through as U+0002..U+0014 while the words around
+# them extract perfectly. They are unspeakable and must not reach the voice, but
+# they are no reason to discard the page - see MIN_REAL_WORDS in ingest.py.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Digits and punctuation only - no letters anywhere.
 _BARE_NUMBER = re.compile(r"[\d\s.,:;()\[\]/\\|-]+")
 
@@ -95,7 +100,7 @@ def _page_lines(page: pymupdf.Page) -> list[_Line]:
             spans = [s for s in line.get("spans", []) if s["text"].strip()]
             if not spans:
                 continue
-            text = " ".join(s["text"] for s in spans).strip()
+            text = _CONTROL.sub(" ", " ".join(s["text"] for s in spans)).strip()
             if not text:
                 continue
             box = pymupdf.Rect(line["bbox"]) * matrix

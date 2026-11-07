@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -24,10 +25,24 @@ Route = Literal["extract", "ocr", "blank"]
 
 # A page needs at least this much clean text before we trust its text layer.
 MIN_CHARS = 50
-# Above this share of unprintable characters, the layer is corrupt - OCR instead.
+# Above this share of unprintable characters, the layer is suspect.
 MAX_GARBAGE = 0.10
+# ...but suspect is not the same as useless. A LaTeX deck sets its BNF brackets in
+# a maths font whose encoding was never mapped to Unicode, so they extract as C0
+# control codes while every actual WORD comes through perfectly. Such a page reads
+# 13% "garbage" and is still the best text we will ever get for it - OCR would be
+# slower and worse. So when the garbage ratio trips, the deciding question is how
+# much real prose survived.
+#
+# Calibrated on Compiler Construction: pages that are genuinely only diagrams keep
+# 1, 4 and 7 real words; pages that merely lost their notation keep 33, 34, 40 and
+# 49. The gap is wide, and 15 sits in it.
+MIN_REAL_WORDS = 15
 # An image covering this much of the page means the page is probably a scan.
 IMAGE_COVERAGE = 0.50
+
+# Three or more letters in a row - enough to be a word rather than a stray glyph.
+_REAL_WORD = re.compile(r"[^\W\d_]{3,}", re.UNICODE)
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
@@ -123,6 +138,11 @@ def _image_coverage(page: pymupdf.Page) -> float:
     return min(largest / page_area, 1.0)
 
 
+def real_word_count(text: str) -> int:
+    """Runs of three or more letters - a proxy for how much prose survived."""
+    return len(_REAL_WORD.findall(text or ""))
+
+
 def route_page(page: pymupdf.Page) -> PageRoute:
     text = page.get_text().strip()
     chars = len(text)
@@ -134,7 +154,15 @@ def route_page(page: pymupdf.Page) -> PageRoute:
         return PageRoute(n, r, chars, garbage, coverage, why)
 
     if garbage > MAX_GARBAGE:
-        return route("ocr", f"text layer {garbage:.0%} unreadable characters")
+        words = real_word_count(text)
+        if words >= MIN_REAL_WORDS:
+            return route(
+                "extract",
+                f"{words} readable words despite {garbage:.0%} broken glyphs",
+            )
+        return route(
+            "ocr", f"text layer {garbage:.0%} unreadable, only {words} readable words"
+        )
     if chars >= MIN_CHARS:
         return route("extract", "usable text layer")
     # Little or no text. Either a scan, or a genuinely near-empty page.
