@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import statistics
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,12 @@ GUTTER_MIN_WIDTH = 4
 # ...and its centre must fall in the middle of the page. The blank margins down
 # either side are not gutters.
 GUTTER_SEARCH = (25, 75)
+# Longest edge, in pixels, that a scanned page is rendered to before OCR.
+# ~1600px puts a book page near 190 dpi, which is the usual accuracy sweet spot.
+# Going higher does not help: OCR cost tracks the number of TEXT LINES, not pixels
+# - measured 0.9MP/92 lines at 258s against 2.3MP/109 lines at 226s.
+OCR_TARGET_PX = 1600
+
 # A block whose font is this much larger than body text is a heading.
 HEADING_RATIO = 1.18
 # Headings are short. Anything longer is a pull quote or large-set body text.
@@ -117,6 +124,48 @@ def _page_lines(page: pymupdf.Page) -> list[_Line]:
     return out
 
 
+def ocr_page_lines(
+    page: pymupdf.Page, engine, target_px: int = OCR_TARGET_PX
+) -> list[_Line]:
+    """Read a scanned page with OCR, returning the same _Line shape as the digital path.
+
+    Producing identical structures is the whole point: furniture removal, column
+    detection, heading classification and reading order then work on an OCR'd page
+    without knowing it was OCR'd.
+
+    Two conversions make that true. Paddle works in PIXELS, so every box is scaled
+    back to PDF points. And OCR reports no font size, so line HEIGHT stands in for
+    it - bigger type draws a taller box, which is all HEADING_RATIO needs.
+    """
+    rect = page.rect
+    longest_pt = max(rect.width, rect.height) or 1.0
+    dpi = max(72, min(300, int(target_px / (longest_pt / 72))))
+    pixmap = page.get_pixmap(dpi=dpi)
+
+    scale = 72.0 / dpi  # pixels -> points
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path = Path(tmp) / "page.png"
+        pixmap.save(str(image_path))
+        recognised = engine.recognise(str(image_path))
+
+    lines: list[_Line] = []
+    for item in recognised:
+        x0, y0, x1, y1 = (v * scale for v in item.bbox)
+        text = _CONTROL.sub(" ", item.text).strip()
+        if not text:
+            continue
+        lines.append(
+            _Line(
+                text=_WS.sub(" ", text),
+                size=max(1.0, y1 - y0),  # box height stands in for font size
+                y0=y0,
+                x0=x0,
+                bbox=(x0, y0, x1, y1),
+            )
+        )
+    return lines
+
+
 def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tuple[str, str]]:
     """Find running heads, feet and page numbers by how often they recur.
 
@@ -160,13 +209,20 @@ def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tupl
     return furniture
 
 
+def _modal_size(lines: list[_Line], fallback: float = 12.0) -> float:
+    """The size most CHARACTERS are set in - body text, by definition."""
+    weights: Counter[float] = Counter()
+    for line in lines:
+        weights[round(line.size, 1)] += len(line.text)
+    return weights.most_common(1)[0][0] if weights else fallback
+
+
 def _body_font_size(doc: pymupdf.Document, page_numbers: list[int]) -> float:
     """The size most characters are set in. Headings are measured against this."""
-    weights: Counter[float] = Counter()
+    lines: list[_Line] = []
     for n in page_numbers[:60]:
-        for line in _page_lines(doc[n]):
-            weights[round(line.size, 1)] += len(line.text)
-    return weights.most_common(1)[0][0] if weights else 12.0
+        lines.extend(_page_lines(doc[n]))
+    return _modal_size(lines)
 
 
 def _is_furniture(line: _Line, height: float, furniture: set[tuple[str, str]]) -> bool:
@@ -252,9 +308,20 @@ def _blocks_for_page(
     body_size: float,
     furniture: set[tuple[str, str]],
     detect_tables: bool = True,
+    ocr_engine=None,
 ) -> list[RawBlock]:
     height = page.rect.height or 1.0
-    lines = [l for l in _page_lines(page) if not _is_furniture(l, height, furniture)]
+    if ocr_engine is not None:
+        raw = ocr_page_lines(page, ocr_engine)
+        # An OCR'd page must be measured against ITSELF. body_size was derived from
+        # the document's digital text, which a scanned page does not have, so it
+        # falls back to 12pt - while OCR "sizes" are box heights in this page's own
+        # scale and ran to ~98pt. Every line then cleared HEADING_RATIO and the page
+        # came out as 92 headings and no prose at all.
+        body_size = _modal_size(raw, fallback=body_size)
+    else:
+        raw = _page_lines(page)
+    lines = [l for l in raw if not _is_furniture(l, height, furniture)]
     if not lines:
         return []
     lines = _reading_order(lines, page.rect.width or 1.0)
@@ -320,7 +387,12 @@ def _blocks_for_page(
 
 
 def extract_pdf(
-    path: str | Path, plan: ChapterPlan, *, detect_tables: bool = True
+    path: str | Path,
+    plan: ChapterPlan,
+    *,
+    detect_tables: bool = True,
+    ocr_engine=None,
+    ocr_pages: set[int] | None = None,
 ) -> list[RawChapter]:
     """Extract a digital PDF into chapters of raw blocks, following the chapter plan.
 
@@ -341,8 +413,16 @@ def extract_pdf(
             end = (ch.end_page or ch.start_page or doc.page_count) - 1
             blocks: list[RawBlock] = []
             for n in range(max(0, start), min(end, doc.page_count - 1) + 1):
+                use_ocr = (
+                    ocr_engine is not None
+                    and ocr_pages is not None
+                    and (n + 1) in ocr_pages
+                )
                 blocks.extend(
-                    _blocks_for_page(doc[n], body_size, furniture, detect_tables)
+                    _blocks_for_page(
+                        doc[n], body_size, furniture, detect_tables,
+                        ocr_engine=ocr_engine if use_ocr else None,
+                    )
                 )
             if blocks:
                 chapters.append(RawChapter(title=ch.title, kind=ch.kind, blocks=blocks))
