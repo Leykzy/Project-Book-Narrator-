@@ -84,6 +84,11 @@
           "n":     { "description": "1-based chapter number as shown in the UI.", "type": "integer", "minimum": 1 },
           "id":    { "description": "Filename stem for this chapter's content and audio, e.g. 'ch_001' -> content/ch_001.json, audio/ch_001.opus. Stored explicitly so Python and Dart never have to agree on a format string.", "type": "string", "pattern": "^ch_[0-9]{3,}$" },
           "title": { "type": "string" },
+          "kind": {
+            "description": "Where this sits in the book. The Art of War has 24 spine items but 13 real chapters; the rest is boilerplate, a contents page and prefaces. Front and back matter are kept rather than discarded - they are still worth listening to - so the UI counts 'body' for the chapter number it shows while still offering the others.",
+            "enum": ["front_matter", "body", "back_matter"],
+            "default": "body"
+          },
           "duration_ms":    { "type": "integer", "minimum": 0 },
           "sentence_count": { "type": "integer", "minimum": 0 },
           "start_page":     { "type": "integer", "minimum": 1 }

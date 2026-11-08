@@ -157,6 +157,9 @@ class ChapterRef(Strict):
     n: int = Field(ge=1)
     id: ChapterId
     title: str
+    # Front and back matter are kept, not discarded - still listenable - so the UI
+    # counts 'body' for the chapter number it shows while offering the rest.
+    kind: Literal["front_matter", "body", "back_matter"] = "body"
     duration_ms: int = Field(ge=0)
     sentence_count: int | None = Field(default=None, ge=0)
     start_page: int | None = Field(default=None, ge=1)
@@ -179,7 +182,10 @@ class Manifest(Strict):
     options: Options
     chapters: list[ChapterRef] = Field(min_length=1)
     figure_count: int | None = Field(default=None, ge=0)
-    models: Models | None = None
+    # Required by the schema and always emitted: a manifest should record what
+    # produced it, so the desktop can offer a re-run when a better model arrives
+    # and an odd figure description can be explained after the fact.
+    models: Models = Field(default_factory=Models)
     segmenter_version: str
     created_at: datetime
     package_version: int = Field(default=1, ge=1)

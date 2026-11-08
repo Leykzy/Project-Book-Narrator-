@@ -231,5 +231,71 @@ def speak(
     console.print(f"  {out}")
 
 
+@app.command()
+def package(
+    source: Path = typer.Argument(..., exists=True, readable=True),
+    voice: str = typer.Option("bm_daniel", help="Voice the audio was rendered with."),
+    work: Path = typer.Option(Path("work")),
+    out: Path = typer.Option(Path("packages"), help="Where the .narr is written."),
+    version: int = typer.Option(1, help="package_version; raise it when re-issuing."),
+) -> None:
+    """Write manifest.json and zip the book into packages/<book_id>.narr.
+
+    Reads whatever Stages 1-5 have already produced under work/<book_id>/, so run
+    'process' and 'speak' first. Afterwards it verifies the package and reports
+    anything the player would trip over.
+    """
+    from .contracts import Models, Options, Source, Voice
+    from .pipeline.package import build_manifest, verify_package, write_package
+    from .pipeline.segment import SEGMENTER_VERSION
+
+    fmt = ingest_mod.detect_format(source)
+    result = ingest_mod.ingest(source, work)
+    plan = _plan_for(source, fmt)
+    raw = _extract(source, fmt, plan, detect_tables=True)
+    chapters = segment_mod.segment_book(raw)
+    kinds = {c.id: r.kind for c, r in zip(chapters, raw)}
+
+    book_dir = work / result.book_id
+    manifest = build_manifest(
+        book_id=result.book_id,
+        title=source.stem.replace("-", " ").title(),
+        chapters=chapters,
+        work_dir=book_dir,
+        source=Source(
+            type=fmt,
+            pages=len(result.pages) or None,
+            ocr_pages=result.ocr_pages,
+            # EPUBs have no pages; the reader hides page chrome when this is false
+            # rather than inventing a number.
+            has_page_numbers=fmt != "epub",
+            chapter_detection=plan.method,
+        ),
+        voice=Voice(engine="kokoro", id=voice),
+        options=Options(),
+        models=Models(tts="kokoro-82m", ocr="PP-OCRv5" if result.ocr_pages else None),
+        segmenter_version=SEGMENTER_VERSION,
+        kinds=kinds,
+        package_version=version,
+    )
+
+    res = write_package(manifest, book_dir, out)
+    body = sum(1 for c in manifest.chapters if c.kind == "body")
+    console.print(f"[bold]{res.path}[/]")
+    console.print(f"  {res.size_bytes / 1e6:.1f} MB   {res.chapters} chapters "
+                  f"({body} body)   {res.duration_ms / 3_600_000:.1f} h audio")
+
+    problems = verify_package(res.path)
+    if problems:
+        console.print(f"\n[yellow]{len(problems)} problem(s):[/]")
+        for p in problems[:10]:
+            console.print(f"  {p}")
+        if len(problems) > 10:
+            console.print(f"  … and {len(problems) - 10} more")
+        console.print("\n[dim]Run 'speak' for the missing chapters, then package again.[/]")
+    else:
+        console.print("\n[green]verified[/] - every chapter has content, audio and timings")
+
+
 if __name__ == "__main__":
     app()
