@@ -166,23 +166,31 @@ def ocr_page_lines(
     return lines
 
 
-def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tuple[str, str]]:
+def furniture_from_lines(
+    pages: dict[int, tuple[list[_Line], float]]
+) -> set[tuple[str, str]]:
     """Find running heads, feet and page numbers by how often they recur.
 
-    Returns a set of (band, normalised_text) pairs, where band is 'top' or 'bottom'.
+    Takes already-gathered lines rather than reading the document itself, because
+    on a scanned book the only lines that exist came out of OCR. Reading the text
+    layer here would find nothing at all and quietly remove no furniture - which
+    is exactly what used to happen: 'MY QUEEN.' and a page number on every page,
+    read aloud every page.
+
+    pages maps page number to (lines, page height).
+    Returns (band, normalised_text) pairs, where band is 'top' or 'bottom'.
     """
-    if len(page_numbers) < MIN_PAGES_FOR_FURNITURE:
+    if len(pages) < MIN_PAGES_FOR_FURNITURE:
         return set()
 
     seen: Counter[tuple[str, str]] = Counter()
     positions: dict[tuple[str, str], list[float]] = {}
 
-    for n in page_numbers:
-        page = doc[n]
-        height = page.rect.height or 1.0
+    for lines, height in pages.values():
+        height = height or 1.0
         top_cut, bottom_cut = height * BAND, height * (1 - BAND)
         bands: dict[str, dict[str, float]] = {"top": {}, "bottom": {}}
-        for line in _page_lines(page):
+        for line in lines:
             if line.y0 <= top_cut:
                 band = "top"
             elif line.y0 >= bottom_cut:
@@ -197,16 +205,28 @@ def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tupl
                 seen[(band, text)] += 1
                 positions.setdefault((band, text), []).append(y)
 
-    threshold = max(2, int(len(page_numbers) * FURNITURE_SHARE))
+    threshold = max(2, int(len(pages) * FURNITURE_SHARE))
     furniture = set()
-    for key, count in seen.items():
-        if count < threshold:
-            continue
-        ys = positions[key]
-        spread = statistics.pstdev(ys) if len(ys) > 1 else 0.0
-        if spread <= MAX_POSITION_SPREAD:
+    for key, ys in positions.items():
+        # Count how many occurrences sit at the SAME height, rather than asking
+        # whether all of them agree. Standard deviation is not robust: the logo on
+        # the scanned deck appeared 12 times at y = 4.8 to 9.0 with a single stray
+        # at 57.0, and that one outlier pushed the deviation to 13.8 - just past
+        # the limit - so nothing was removed at all. Measuring agreement against
+        # the median lets the outlier simply not count.
+        middle = statistics.median(ys)
+        consistent = sum(1 for y in ys if abs(y - middle) <= MAX_POSITION_SPREAD)
+        if consistent >= threshold:
             furniture.add(key)
     return furniture
+
+
+def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tuple[str, str]]:
+    """Furniture from a document's digital text layer. Scanned pages need OCR
+    lines instead - see furniture_from_lines, which this delegates to."""
+    return furniture_from_lines(
+        {n: (_page_lines(doc[n]), doc[n].rect.height) for n in page_numbers}
+    )
 
 
 def _modal_size(lines: list[_Line], fallback: float = 12.0) -> float:
@@ -309,18 +329,17 @@ def _blocks_for_page(
     furniture: set[tuple[str, str]],
     detect_tables: bool = True,
     ocr_engine=None,
+    raw_lines: list[_Line] | None = None,
 ) -> list[RawBlock]:
     height = page.rect.height or 1.0
+    raw = _page_lines(page) if raw_lines is None else raw_lines
     if ocr_engine is not None:
-        raw = ocr_page_lines(page, ocr_engine)
         # An OCR'd page must be measured against ITSELF. body_size was derived from
         # the document's digital text, which a scanned page does not have, so it
         # falls back to 12pt - while OCR "sizes" are box heights in this page's own
         # scale and ran to ~98pt. Every line then cleared HEADING_RATIO and the page
         # came out as 92 headings and no prose at all.
         body_size = _modal_size(raw, fallback=body_size)
-    else:
-        raw = _page_lines(page)
     lines = [l for l in raw if not _is_furniture(l, height, furniture)]
     if not lines:
         return []
@@ -404,8 +423,33 @@ def extract_pdf(
     doc = pymupdf.open(str(path))
     try:
         all_pages = list(range(doc.page_count))
-        furniture = detect_furniture(doc, all_pages)
-        body_size = _body_font_size(doc, all_pages)
+
+        # Gather every page's lines FIRST, from OCR where the page needs it.
+        # Furniture detection and the body font size are both derived from these,
+        # and both were previously computed from the digital text layer alone - so
+        # on a scanned book they saw nothing and removed no running heads at all.
+        # Doing it in one pass also means a page is never OCR'd twice.
+        def wants_ocr(n: int) -> bool:
+            return (
+                ocr_engine is not None
+                and ocr_pages is not None
+                and (n + 1) in ocr_pages
+            )
+
+        gathered: dict[int, list[_Line]] = {}
+        for n in all_pages:
+            gathered[n] = (
+                ocr_page_lines(doc[n], ocr_engine) if wants_ocr(n) else _page_lines(doc[n])
+            )
+
+        furniture = furniture_from_lines(
+            {n: (lines, doc[n].rect.height) for n, lines in gathered.items()}
+        )
+        # The global body size comes from digital pages only: OCR "sizes" are box
+        # heights on a different scale, and mixing them would corrupt the figure
+        # for everyone. OCR'd pages derive their own inside _blocks_for_page.
+        digital = [l for n, lines in gathered.items() if not wants_ocr(n) for l in lines]
+        body_size = _modal_size(digital)
 
         chapters: list[RawChapter] = []
         for ch in plan.chapters:
@@ -413,15 +457,11 @@ def extract_pdf(
             end = (ch.end_page or ch.start_page or doc.page_count) - 1
             blocks: list[RawBlock] = []
             for n in range(max(0, start), min(end, doc.page_count - 1) + 1):
-                use_ocr = (
-                    ocr_engine is not None
-                    and ocr_pages is not None
-                    and (n + 1) in ocr_pages
-                )
                 blocks.extend(
                     _blocks_for_page(
                         doc[n], body_size, furniture, detect_tables,
-                        ocr_engine=ocr_engine if use_ocr else None,
+                        ocr_engine=ocr_engine if wants_ocr(n) else None,
+                        raw_lines=gathered.get(n),
                     )
                 )
             if blocks:

@@ -90,6 +90,45 @@ def test_furniture_needs_a_steady_position():
     assert epdf.MAX_POSITION_SPREAD > 0
 
 
+def _page(*items, height=540.0):
+    """items: (text, y) pairs."""
+    return (
+        [epdf._Line(text=t, size=12.0, y0=y, x0=10.0, bbox=(10.0, y, 200.0, y + 12))
+         for t, y in items],
+        height,
+    )
+
+
+def test_one_stray_occurrence_does_not_defeat_furniture_detection():
+    """A logo appeared 12 times at y=4.8-9.0 with a single stray at y=57.
+
+    Judging consistency by standard deviation let that one outlier push the spread
+    to 13.8, just past the limit, so NOTHING was removed and the logo was read
+    aloud on every page. Agreement is measured against the median instead, so the
+    outlier simply does not count.
+    """
+    ys = [4.8, 6.0, 6.0, 6.6, 6.6, 7.2, 7.2, 7.8, 9.0, 9.0, 9.0, 57.0]
+    pages = {i: _page(("ACME LOGO", y)) for i, y in enumerate(ys)}
+    pages.update({100 + i: _page(("unique body text %d" % i, 250.0)) for i in range(9)})
+    assert ("top", "acme logo") in epdf.furniture_from_lines(pages)
+
+
+def test_text_that_genuinely_wanders_is_not_furniture():
+    """Content that merely recurs, at a different height each time, is not furniture."""
+    pages = {
+        i: _page(("a recurring phrase", 20.0 + i * 25))
+        for i in range(10)
+    }
+    assert epdf.furniture_from_lines(pages) == set()
+
+
+def test_furniture_detection_works_from_ocr_lines():
+    """The detector used to read the digital text layer, which a scanned page has
+    none of - so running heads were never removed from a scanned book at all."""
+    pages = {i: _page(("MY QUEEN.", 30.0), ("body text here", 250.0)) for i in range(12)}
+    assert ("top", "my queen.") in epdf.furniture_from_lines(pages)
+
+
 @pytest.mark.parametrize("path", [HABITS, COMPILER, MIXED])
 def test_no_page_numbers_survive_into_spoken_text(path):
     """A page number read aloud mid-chapter is the thing this stage exists to stop."""
