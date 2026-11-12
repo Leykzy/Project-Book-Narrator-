@@ -19,3 +19,10 @@ Thumbs.db
 desktop.ini
 
 work/
+
+# Flutter
+app/build/
+app/.dart_tool/
+app/android/.gradle/
+app/android/local.properties
+app/windows/flutter/ephemeral/
