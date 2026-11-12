@@ -122,6 +122,37 @@ def test_text_that_genuinely_wanders_is_not_furniture():
     assert epdf.furniture_from_lines(pages) == set()
 
 
+def test_ocr_body_size_uses_the_median_not_the_mode():
+    """OCR box heights are noisy, because a line's height depends on whether it
+    happens to contain an ascender or a descender. That skews the distribution
+    right and drags the mode below the real centre, so measuring headings against
+    the mode turned half of a scanned document into headings.
+    """
+    # Right-skewed, as real OCR output is: a cluster of body lines plus a few tall.
+    heights = [14.4] * 6 + [16.0, 16.8, 17.2, 18.0] + [40.0, 60.0]
+    lines = [
+        epdf._Line(text="some body text", size=h, y0=i * 20.0, x0=10.0,
+                   bbox=(10.0, i * 20.0, 200.0, i * 20.0 + h))
+        for i, h in enumerate(heights)
+    ]
+    mode = epdf._modal_size(lines)
+    median = epdf._ocr_body_size(lines)
+    assert mode == 14.4
+    assert median > mode, "the mode sits below the real centre on skewed OCR heights"
+
+    # What matters is the consequence: fewer lines are mistaken for headings.
+    def headings(base):
+        return [l.size for l in lines if l.size >= base * epdf.HEADING_RATIO]
+
+    assert len(headings(median)) < len(headings(mode))
+    assert 40.0 in headings(median) and 60.0 in headings(median), "real headings kept"
+    assert 14.4 not in headings(median), "body text is not a heading"
+
+
+def test_ocr_body_size_survives_an_empty_page():
+    assert epdf._ocr_body_size([], fallback=11.0) == 11.0
+
+
 def test_furniture_detection_works_from_ocr_lines():
     """The detector used to read the digital text layer, which a scanned page has
     none of - so running heads were never removed from a scanned book at all."""

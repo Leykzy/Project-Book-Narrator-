@@ -230,11 +230,33 @@ def detect_furniture(doc: pymupdf.Document, page_numbers: list[int]) -> set[tupl
 
 
 def _modal_size(lines: list[_Line], fallback: float = 12.0) -> float:
-    """The size most CHARACTERS are set in - body text, by definition."""
+    """The size most CHARACTERS are set in - body text, by definition.
+
+    Correct for a digital page, where font sizes are exact repeated values and the
+    mode is sharp. Do NOT use it on OCR output: see _ocr_body_size.
+    """
     weights: Counter[float] = Counter()
     for line in lines:
         weights[round(line.size, 1)] += len(line.text)
     return weights.most_common(1)[0][0] if weights else fallback
+
+
+def _ocr_body_size(lines: list[_Line], fallback: float = 12.0) -> float:
+    """Body size for an OCR'd page: the MEDIAN line height, not the mode.
+
+    OCR reports no font size, so box height stands in for it - and box height is
+    noisy, because a line's height depends on whether it happens to contain an
+    ascender or a descender. That skews the distribution right, and the mode lands
+    below the real centre: on the scanned deck the modal height was 14.4 while the
+    median was 16.8, so the median was already 1.17x the mode. Measured against the
+    mode, 48% of lines cleared HEADING_RATIO and were read as headings; against the
+    median, 18%, and the survivors are real titles.
+
+    The ratio is left alone deliberately. Real headings in OCR can sit only ~1.2x
+    above body text, so raising it loses them - it was the baseline that was wrong.
+    """
+    heights = [l.size for l in lines if l.text.strip()]
+    return statistics.median(heights) if heights else fallback
 
 
 def _body_font_size(doc: pymupdf.Document, page_numbers: list[int]) -> float:
@@ -339,7 +361,7 @@ def _blocks_for_page(
         # falls back to 12pt - while OCR "sizes" are box heights in this page's own
         # scale and ran to ~98pt. Every line then cleared HEADING_RATIO and the page
         # came out as 92 headings and no prose at all.
-        body_size = _modal_size(raw, fallback=body_size)
+        body_size = _ocr_body_size(raw, fallback=body_size)
     lines = [l for l in raw if not _is_furniture(l, height, furniture)]
     if not lines:
         return []
