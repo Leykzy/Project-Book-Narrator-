@@ -53,12 +53,27 @@ class Manifest {
     required this.chapters,
     required this.hasPageNumbers,
     required this.voiceLabel,
+    required this.paletteSeed,
+    required this.segmenterVersion,
+    required this.footnotes,
   });
 
   final String bookId;
   final String title;
   final String? author;
   final List<ChapterRef> chapters;
+
+  /// Chooses the generated cover's colour. Derived from book_id by the engine,
+  /// so a book looks the same on every device and after reprocessing.
+  final int paletteSeed;
+
+  /// Stamped on saved progress. If a re-processed book carries a different
+  /// value its sentence ids have moved and the saved sid cannot be trusted.
+  final String segmenterVersion;
+
+  /// 'read' or 'skip'. Baked into the audio, so the book detail screen shows it
+  /// as a fact about this package rather than a setting you can change here.
+  final String footnotes;
 
   /// False for EPUB. The reader hides page chrome rather than inventing a number.
   final bool hasPageNumbers;
@@ -71,12 +86,17 @@ class Manifest {
   factory Manifest.fromJson(Map<String, dynamic> j) {
     final source = (j['source'] as Map?)?.cast<String, dynamic>() ?? const {};
     final voice = (j['voice'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final cover = (j['cover'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final options = (j['options'] as Map?)?.cast<String, dynamic>() ?? const {};
     return Manifest(
       bookId: j['book_id'] as String,
       title: j['title'] as String? ?? 'Untitled',
       author: j['author'] as String?,
       hasPageNumbers: source['has_page_numbers'] as bool? ?? false,
       voiceLabel: (voice['label'] ?? voice['id'] ?? '') as String,
+      paletteSeed: cover['palette_seed'] as int? ?? 0,
+      segmenterVersion: j['segmenter_version'] as String? ?? '',
+      footnotes: options['footnotes'] as String? ?? 'read',
       chapters: ((j['chapters'] as List?) ?? const [])
           .map((c) => ChapterRef.fromJson((c as Map).cast<String, dynamic>()))
           .toList(),

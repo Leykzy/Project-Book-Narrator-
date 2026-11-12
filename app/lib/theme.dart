@@ -1,0 +1,172 @@
+/// Colours and type, read off docs/ui-designs.pdf.
+library;
+
+import 'package:flutter/material.dart';
+
+/// The UI typeface, as drawn: Torus.
+///
+/// The bundled Torus is the Fontspring DEMO, which carries only ~96 codepoints -
+/// ASCII and nothing else. It has no curly quotes, no en or em dash, no
+/// ellipsis, and no accented letters, so on its own it renders "Sun Tzŭ" as
+/// "Sun Tz□" and turns every quotation mark in a Gutenberg text into a box.
+///
+/// Hence [uiFontFallback]. Flutter falls through per GLYPH, not per string, so
+/// ASCII renders in Torus and anything it lacks comes from Nunito - which is
+/// also the closest free match to Torus, so the seam is hard to see.
+///
+/// Both are one constant each on purpose. A real Torus licence, or a decision
+/// to ship this to anyone, is a one-line change here rather than a hunt through
+/// every widget.
+const String uiFontFamily = 'Torus';
+const List<String> uiFontFallback = ['Nunito'];
+
+/// The reading typeface. Book text is exactly where the demo font's missing
+/// glyphs would show, so the reader never uses Torus - full Unicode only.
+const String readingFontFamily = 'Nunito';
+const List<String> readingFontFallback = [];
+
+/// Kept for the cover, which sets the title like a book jacket.
+const String coverFontFamily = 'Nunito';
+
+class AppColors {
+  // Light
+  static const background = Color(0xFFF5F4F1); // warm off-white
+  static const surface = Color(0xFFFFFFFF);
+  static const primary = Color(0xFF2B4ACB); // the Continue / play blue
+  static const onSurface = Color(0xFF14151A);
+  static const muted = Color(0xFF6E7179);
+  static const divider = Color(0xFFE4E3DF);
+  static const danger = Color(0xFF9B3B2E); // "Remove download"
+
+  // Dark
+  static const backgroundDark = Color(0xFF0F1012);
+  static const surfaceDark = Color(0xFF191A1D);
+  static const primaryDark = Color(0xFF8FA6F2);
+  static const onSurfaceDark = Color(0xFFF2F2F0);
+  static const mutedDark = Color(0xFF9A9CA3);
+  static const dividerDark = Color(0xFF2A2C31);
+
+  /// Backgrounds for generated typographic covers.
+  ///
+  /// The designs draw covers as title and author on a soft colour field rather
+  /// than artwork, so the colour has to be chosen deterministically. The engine
+  /// ships `cover.palette_seed`, derived from book_id, which indexes this list -
+  /// so a book looks the same on every device and after reprocessing.
+  static const coverFields = <Color>[
+    Color(0xFFE8DFD0), // sand        - The Art of War
+    Color(0xFFD9E0EC), // pale blue   - Pride and Prejudice
+    Color(0xFFE5DCE6), // mauve       - The Republic
+    Color(0xFFE4E6DF), // sage        - On the Origin of Species
+    Color(0xFFEDE2DA), // clay
+    Color(0xFFDCE6E4), // eucalyptus
+  ];
+
+  static const coverFieldsDark = <Color>[
+    Color(0xFF3A3328),
+    Color(0xFF26303F),
+    Color(0xFF342B36),
+    Color(0xFF2E332B),
+    Color(0xFF3A2F28),
+    Color(0xFF26332F),
+  ];
+
+  static Color coverField(int seed, {required bool dark}) {
+    final palette = dark ? coverFieldsDark : coverFields;
+    return palette[seed % palette.length];
+  }
+
+  static Color coverInk(int seed, {required bool dark}) =>
+      dark ? const Color(0xFFD9D4CA) : const Color(0xFF4A4238);
+}
+
+ThemeData _base(ColorScheme scheme, Color background) {
+  final text = Typography.englishLike2021.apply(
+    fontFamily: uiFontFamily,
+    fontFamilyFallback: uiFontFallback,
+    bodyColor: scheme.onSurface,
+    displayColor: scheme.onSurface,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: background,
+    fontFamily: uiFontFamily,
+    fontFamilyFallback: uiFontFallback,
+    textTheme: text.copyWith(
+      // The designs set screen titles large, tight and heavy.
+      headlineMedium: text.headlineMedium?.copyWith(
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.5,
+      ),
+      titleLarge: text.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+      titleMedium: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+    ),
+    appBarTheme: AppBarTheme(
+      backgroundColor: background,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      centerTitle: false,
+      titleTextStyle: text.titleLarge?.copyWith(
+        fontWeight: FontWeight.w700,
+        color: scheme.onSurface,
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: scheme.surface,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 52),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        textStyle: const TextStyle(
+          fontFamily: uiFontFamily,
+          fontFamilyFallback: uiFontFallback,
+          fontWeight: FontWeight.w700,
+          fontSize: 16,
+        ),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 52),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        textStyle: const TextStyle(
+          fontFamily: uiFontFamily,
+          fontFamilyFallback: uiFontFallback,
+          fontWeight: FontWeight.w700,
+          fontSize: 16,
+        ),
+      ),
+    ),
+    sliderTheme: const SliderThemeData(
+      trackHeight: 4,
+      overlayShape: RoundSliderOverlayShape(overlayRadius: 14),
+    ),
+  );
+}
+
+ThemeData lightTheme() => _base(
+      const ColorScheme.light(
+        primary: AppColors.primary,
+        onPrimary: Colors.white,
+        surface: AppColors.surface,
+        onSurface: AppColors.onSurface,
+        outlineVariant: AppColors.divider,
+        error: AppColors.danger,
+      ),
+      AppColors.background,
+    );
+
+ThemeData darkTheme() => _base(
+      const ColorScheme.dark(
+        primary: AppColors.primaryDark,
+        onPrimary: Color(0xFF10203F),
+        surface: AppColors.surfaceDark,
+        onSurface: AppColors.onSurfaceDark,
+        outlineVariant: AppColors.dividerDark,
+      ),
+      AppColors.backgroundDark,
+    );
