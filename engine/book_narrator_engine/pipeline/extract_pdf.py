@@ -41,6 +41,9 @@ FURNITURE_SHARE = 0.30
 MAX_POSITION_SPREAD = 12.0
 # Below this many pages there is not enough repetition to judge.
 MIN_PAGES_FOR_FURNITURE = 5
+# A line at least this fraction of the page wide spans the columns rather than
+# sitting in one, so it is excluded when looking for the gutter between them.
+SPANNING_WIDTH = 0.6
 # A column gutter must be at least this wide, as a percentage of page width.
 GUTTER_MIN_WIDTH = 4
 # ...and its centre must fall in the middle of the page. The blank margins down
@@ -293,8 +296,16 @@ def find_gutter(lines: list[_Line], width: float) -> float | None:
     if width <= 0 or len(lines) < 6:
         return None
 
+    # Lines spanning most of the page are mastheads, headlines and full-width
+    # captions. They sit ACROSS any gutter, so counting them fills the channel and
+    # no gutter is ever found - which is how a two-column dime novel was read as
+    # one column, interleaving its columns into nonsense. _reading_order already
+    # treats such lines separately, as band separators, so excluding them here
+    # keeps the two halves consistent.
     occupied = [False] * 101
     for line in lines:
+        if (line.bbox[2] - line.bbox[0]) >= width * SPANNING_WIDTH:
+            continue
         start = max(0, min(100, int(line.bbox[0] / width * 100)))
         end = max(0, min(100, int(line.bbox[2] / width * 100)))
         for i in range(start, end + 1):
