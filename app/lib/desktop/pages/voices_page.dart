@@ -295,7 +295,8 @@ class _VoicesPageState extends State<VoicesPage> {
 
   Widget _clonePanel(ThemeData theme, EngineClient engine) {
     final clip = _clip;
-    final ready = engine.connected &&
+    final ready =
+        engine.connected &&
         clip != null &&
         _label.text.trim().isNotEmpty &&
         !_busy;
@@ -440,7 +441,7 @@ class _VoicesPageState extends State<VoicesPage> {
               const SizedBox(height: 10),
               Text(
                 'The engine is not running, so there is nowhere to send a '
-                'clip. Start it with start-engine.cmd.',
+                'clip. Start it from the Library page.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: AppColors.muted,
                   height: 1.45,

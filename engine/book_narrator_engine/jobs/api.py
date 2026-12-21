@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import shutil
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from fastapi import (
     FastAPI,
     File,
     Form,
+    Header,
     HTTPException,
     UploadFile,
     WebSocket,
@@ -141,6 +143,7 @@ def create_app(
     pairing: "PairingWindow | None" = None,
     watch_folder: Path | None = None,
     voices_dir: Path | None = None,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     bus = broadcaster or Broadcaster()
 
@@ -161,6 +164,22 @@ def create_app(
     app = FastAPI(title="Book Narrator engine", version="1.0.0", lifespan=lifespan)
 
     # ---- engine ----------------------------------------------------------
+
+    @app.post(f"{API}/shutdown", status_code=status.HTTP_202_ACCEPTED)
+    def shutdown(x_book_narrator: str | None = Header(default=None)) -> dict:
+        """Stop the engine. It runs hidden now, so something has to be able to.
+
+        The header is the point: a web page open in a browser can POST to
+        127.0.0.1, but not with a custom header unless the engine agrees.
+        """
+        if x_book_narrator is None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not from the app.")
+        if on_shutdown is None:
+            raise HTTPException(
+                status.HTTP_501_NOT_IMPLEMENTED, "This engine cannot be stopped here."
+            )
+        on_shutdown()
+        return {"stopping": True}
 
     @app.get(f"{API}/status")
     def engine_status() -> dict:

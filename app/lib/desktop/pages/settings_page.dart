@@ -132,6 +132,8 @@ class SettingsPage extends StatelessWidget {
                       _Row('In the queue', '${status['queued'] ?? 0}'),
                       _Row('Phones paired', '${engine.devices.length}'),
                       _Row('Originals', '${status['originals'] ?? '—'}'),
+                      const SizedBox(height: 12),
+                      _EnginePower(engine: engine),
                     ],
                   ),
                 ),
@@ -151,10 +153,10 @@ class SettingsPage extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        'Kokoro-82M and PaddleOCR are installed and in '
-                        'use. Qwen3-VL is installed but not wired in '
-                        '(Phase 5), and Chatterbox is installed but not '
-                        'wired in (Phase 6).',
+                        'Kokoro-82M, Kyutai Pocket TTS and Chatterbox Nano '
+                        'read books; PaddleOCR reads scanned pages; Qwen3-VL '
+                        'describes figures. The Voices page shows which '
+                        'voices are ready on this PC.',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: AppColors.muted,
                           height: 1.5,
@@ -177,6 +179,62 @@ class SettingsPage extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Start or stop the engine. It runs hidden, with no terminal window to
+/// close, so this is the only obvious way to turn it off.
+class _EnginePower extends StatelessWidget {
+  const _EnginePower({required this.engine});
+  final EngineClient engine;
+
+  Future<void> _stop(BuildContext context) async {
+    final recording = engine.jobs.any((j) => j.status == 'running');
+    if (recording) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Stop while a book is recording?'),
+          content: const Text(
+            'Finished chapters are kept. The one being recorded now starts '
+            'again from its beginning next time.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep recording'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Stop engine'),
+            ),
+          ],
+        ),
+      );
+      if (sure != true) return;
+    }
+    try {
+      await engine.stopEngine();
+    } on EngineException catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (engine.connected) {
+      return OutlinedButton(
+        onPressed: () => _stop(context),
+        child: const Text('Stop engine'),
+      );
+    }
+    return FilledButton(
+      onPressed: engine.starting ? null : engine.startEngine,
+      child: Text(engine.starting ? 'Starting…' : 'Start engine'),
     );
   }
 }

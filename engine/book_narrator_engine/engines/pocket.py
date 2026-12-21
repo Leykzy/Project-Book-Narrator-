@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import memory
+from . import completeness, memory
 
 log = logging.getLogger(__name__)
 
@@ -238,7 +238,10 @@ class PocketEngine:
         # read exactly `bytes` of audio. Releasing between those lets another
         # thread read this one's audio as its own reply. See `_lock`.
         with self._lock:
-            return self._synth_locked(text, voice)
+            return completeness.say_all(
+                lambda part: self._synth_locked(part, voice), text,
+                lambda: self._rate,
+            )
 
     def _synth_locked(self, text: str, voice: str) -> np.ndarray:
         proc = self._start()
@@ -277,8 +280,16 @@ class PocketEngine:
                 raise PocketUnavailable(
                     memory.explain("pocket", reply.get("error", "unknown error"))
                 )
-            # A single sentence failed. Silence for that line is better than
-            # losing the chapter, and the timings still line up.
+            # Out of memory is the MACHINE failing, not the sentence, and
+            # the next sentence will fail too. A real run dropped eleven in
+            # a row this way before it crashed. Stop, so the chapter is
+            # recorded again whole rather than kept with holes in it.
+            error = str(reply.get("error") or "")
+            if memory.looks_like_oom(error) or memory.looks_like_commit_limit(error):
+                self.close()
+                raise PocketUnavailable(memory.explain("pocket", error))
+            # One sentence the model cannot say. Silence for that line is
+            # better than losing the chapter, and Stage 5 reports it.
             log.warning("pocket-tts could not say %r: %s", text[:60],
                         reply.get("error"))
             return np.zeros(0, dtype=np.float32)

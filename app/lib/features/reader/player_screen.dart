@@ -21,6 +21,7 @@ import '../../widgets/skip_icon.dart';
 import 'chapters_screen.dart';
 import 'figure_card.dart';
 import 'figure_screen.dart';
+import 'skip_matter.dart';
 import 'speed_sleep_sheet.dart';
 
 class PlayerScreen extends StatefulWidget {
@@ -205,26 +206,34 @@ class _PlayerScreenState extends State<PlayerScreen> {
               },
             ),
           ),
-          if (!_following && p.currentSid != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 118,
-              child: Center(
-                child: FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 42),
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 118,
+            // Stacked, so the two floating buttons never sit on each other.
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!_following && p.currentSid != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                      ),
+                      onPressed: () {
+                        setState(() => _following = true);
+                        _scrollTo(p.currentSid!);
+                      },
+                      icon: const Icon(Icons.arrow_downward, size: 18),
+                      label: const Text('Back to current sentence'),
+                    ),
                   ),
-                  onPressed: () {
-                    setState(() => _following = true);
-                    _scrollTo(p.currentSid!);
-                  },
-                  icon: const Icon(Icons.arrow_downward, size: 18),
-                  label: const Text('Back to current sentence'),
-                ),
-              ),
+                SkipMatterButton(playback: p),
+              ],
             ),
+          ),
           Align(
             alignment: Alignment.bottomCenter,
             // Opaque: the list scrolls underneath, and a sliver of text

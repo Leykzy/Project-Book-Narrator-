@@ -120,6 +120,7 @@ def _voice_detail(
     peak_limited: list[str],
     limits: list[float] | None = None,
     finals: list[float] | None = None,
+    unsaid: int = 0,
 ) -> str:
     """What Stage 5 says it did, loudness included.
 
@@ -132,6 +133,10 @@ def _voice_detail(
     from ..loudness import TARGET_LUFS
 
     detail = f"{chapters} chapters recorded"
+    if unsaid:
+        # First, because it is the only part of this line that means the
+        # audiobook is missing something.
+        detail += f" · {unsaid} sentence(s) could not be spoken"
     if not gains:
         return detail
     detail += f" · levelled to {TARGET_LUFS:.0f} LUFS"
@@ -361,6 +366,7 @@ class EnginePipeline:
         peak_limited: list[str] = []
         limits: list[float] = []
         finals: list[float] = []
+        unsaid = 0
         try:
             for i, chapter in enumerate(todo, start=1):
                 recorded = synthesize_chapter(
@@ -369,6 +375,7 @@ class EnginePipeline:
                 # Noted before the progress report, so a run killed at this
                 # instant resumes without redoing the chapter it just wrote.
                 ledger.record(chapter.id, job.voice, recorded.audio_path)
+                unsaid += len(recorded.failed)
                 if recorded.measured_lufs is not None:
                     gains.append(recorded.gain_db)
                     if recorded.peak_limited:
@@ -391,6 +398,8 @@ class EnginePipeline:
                     detail += f" · {recorded.gain_db:+.1f} dB"
                     if recorded.peak_limited:
                         detail += f", limiter {recorded.limit_db:.1f} dB"
+                if recorded.failed:
+                    detail += f" · {len(recorded.failed)} sentence(s) not spoken"
                 report(already + i, len(chapters), detail)
         finally:
             # Chatterbox holds a subprocess with a large model in it. A
@@ -401,13 +410,16 @@ class EnginePipeline:
                 close()
 
         return StageResult(
-            detail=_voice_detail(len(chapters), gains, peak_limited, limits, finals)
+            detail=_voice_detail(
+                len(chapters), gains, peak_limited, limits, finals, unsaid
+            )
         )
 
     # ---- 6 ---------------------------------------------------------------
 
     def package(self, job: Job, report: Report) -> StageResult:
         from ..contracts import Models, Options, Source, Voice
+        from ..engines.tts import engine_name, voice_label
         from ..pipeline import ingest as ingest_mod
         from ..pipeline import segment as segment_mod
         from ..pipeline.package import build_manifest, verify_package, write_package
@@ -421,10 +433,17 @@ class EnginePipeline:
         chapters = segment_mod.segment_book(raw)
         kinds = {c.id: r.kind for c, r in zip(chapters, raw)}
 
+        # Written into the package for good, so it has to name the engine that
+        # actually read the book. It said "kokoro" for every book until one
+        # was first read by something else.
+        tts_engine, tts_model = engine_name(job.voice, voices_dir=self.voices)
+        label = voice_label(job.voice, voices_dir=self.voices)
+
         book_dir = self.work / result.book_id
         manifest = build_manifest(
             book_id=result.book_id,
             title=job.title,
+            author=ingest_mod.read_author(source, fmt),
             chapters=chapters,
             work_dir=book_dir,
             source=Source(
@@ -434,10 +453,10 @@ class EnginePipeline:
                 has_page_numbers=fmt != "epub",
                 chapter_detection=plan.method,
             ),
-            voice=Voice(engine="kokoro", id=job.voice),
+            voice=Voice(engine=tts_engine, id=job.voice, label=label),
             options=Options(),
             models=Models(
-                tts="kokoro-82m", ocr="PP-OCRv5" if result.ocr_pages else None
+                tts=tts_model, ocr="PP-OCRv5" if result.ocr_pages else None
             ),
             segmenter_version=SEGMENTER_VERSION,
             kinds=kinds,

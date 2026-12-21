@@ -142,6 +142,7 @@ class PlaybackController extends ChangeNotifier {
     // whether the speed override is re-read, and the override belongs to the
     // book rather than the chapter.
     final sameBook = _entry?.manifest.bookId == entry.manifest.bookId;
+    if (!sameBook) _dismissedSkip = null;
 
     await _positionSub?.cancel();
     _saveTimer?.cancel();
@@ -363,6 +364,56 @@ class PlaybackController extends ChangeNotifier {
     await open(_entry!, _chapters[_chapterIndex + 1], autoplay: wasPlaying);
   }
 
+  // ---- skipping front and back matter -------------------------------------
+
+  /// Set when the Skip button is closed: the [SkipTarget.key] it was offering.
+  /// Belongs to one book; a new book starts with it clear.
+  String? _dismissedSkip;
+
+  /// The skip to offer on screen now, or null. Null once dismissed for this
+  /// stretch of matter.
+  SkipTarget? get skipOffer {
+    final t = skipPast(_chapters, _chapter?.id);
+    if (t == null || t.key == _dismissedSkip) return null;
+    // Already there: offering "Skip to the end" at the end is a button that
+    // does nothing.
+    if (t is SkipToEnd && _atEndOfBook) return null;
+    return t;
+  }
+
+  void dismissSkip() {
+    _dismissedSkip = skipPast(_chapters, _chapter?.id)?.key;
+    notifyListeners();
+  }
+
+  /// Jump past the matter: to the first main chapter, or to the end of the
+  /// book. Keeps playing if it was playing.
+  Future<void> skipMatter() async {
+    final target = skipPast(_chapters, _chapter?.id);
+    switch (target) {
+      case null:
+        return;
+      case SkipToChapter(:final chapter):
+        await open(_entry!, chapter, autoplay: playing);
+      case SkipToEnd():
+        // Done with this stretch: don't offer it again from the end. The
+        // position check in [skipOffer] alone is not enough, because the
+        // rebuild after the seek can read the position from before it.
+        _dismissedSkip = target.key;
+        await pause();
+        if (_chapters.last.id != _chapter?.id) {
+          await open(_entry!, _chapters.last);
+        }
+        // To the very end, so saved progress reads as finished. Paused
+        // first: a completed player would otherwise roll into nothing.
+        final end = duration > Duration.zero
+            ? duration
+            : Duration(milliseconds: _chapter?.durationMs ?? 0);
+        await seek(end);
+        await save();
+    }
+  }
+
   /// Like every audio player: within the first few seconds this goes to the
   /// previous chapter, after that it restarts the current one.
   Future<void> previousChapter() async {
@@ -509,8 +560,21 @@ class PlaybackController extends ChangeNotifier {
         updatedAt: DateTime.now(),
         segmenterVersion: entry.manifest.segmenterVersion,
         speed: _speedOverride,
+        finished: _atEndOfBook,
       ),
     );
+  }
+
+  /// At the end of the last chapter: by listening, or by "Skip to the end".
+  /// Nothing set `finished` before, so the library's Finished shelf was always
+  /// empty. Worked out at every save, so playing an earlier part again takes
+  /// the book off that shelf by itself.
+  bool get _atEndOfBook {
+    final total = duration;
+    return _chapters.isNotEmpty &&
+        _chapters.last.id == _chapter?.id &&
+        total > Duration.zero &&
+        _player.position >= total - const Duration(seconds: 1);
   }
 
   @override

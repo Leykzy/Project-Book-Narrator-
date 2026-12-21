@@ -278,6 +278,51 @@ class ChapterContent {
   }
 }
 
+/// Where the Skip button would take you from a chapter outside the main text.
+///
+/// The engine records and packages front and back matter (prefaces, a
+/// Gutenberg header, its licence, an index) like any other chapter, because
+/// sometimes you want to hear them. The phone only offers a way past them.
+sealed class SkipTarget {
+  const SkipTarget();
+
+  /// Identifies the target, so dismissing the button once keeps it hidden for
+  /// the rest of the same stretch: closing it in a book's first preface should
+  /// not bring it back at the second.
+  String get key;
+}
+
+/// Jump to the first chapter of the main text.
+class SkipToChapter extends SkipTarget {
+  const SkipToChapter(this.chapter);
+  final ChapterRef chapter;
+  @override
+  String get key => chapter.id;
+}
+
+/// Nothing but more matter lies ahead (licence, index): skip to the end.
+class SkipToEnd extends SkipTarget {
+  const SkipToEnd();
+  @override
+  String get key => '<end>';
+}
+
+/// The skip offered while [currentId] plays, or null when there is none.
+///
+/// [playable] is the chapters that have audio, in reading order. Nothing is
+/// offered in the main text, nor in a book where the engine found no main text
+/// at all: if every chapter is matter, the classification failed and the
+/// button would skip the whole book.
+SkipTarget? skipPast(List<ChapterRef> playable, String? currentId) {
+  final i = playable.indexWhere((c) => c.id == currentId);
+  if (i < 0 || playable[i].isBody) return null;
+  if (!playable.any((c) => c.isBody)) return null;
+  for (final c in playable.skip(i + 1)) {
+    if (c.isBody) return SkipToChapter(c);
+  }
+  return const SkipToEnd();
+}
+
 /// What a sentence or paragraph step resolved to.
 sealed class Step {
   const Step();

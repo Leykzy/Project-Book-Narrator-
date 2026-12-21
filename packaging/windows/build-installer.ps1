@@ -10,7 +10,7 @@
     Output: packaging\windows\out\BookNarrator-<version>-Setup.exe
 
     The installer carries the desktop app only. The engine runs from the
-    repository - see start-engine.cmd and the notes in book-narrator.iss.
+    repository and the app starts it - see the notes in book-narrator.iss.
 #>
 [CmdletBinding()]
 param(
@@ -65,6 +65,6 @@ if (-not $setup) { throw 'Inno Setup reported success but produced no Setup.exe'
 $mb = [math]::Round($setup.Length / 1MB, 1)
 Write-Host ''
 Write-Host "Installer: $($setup.FullName)  ($mb MB)" -ForegroundColor Green
-Write-Host 'Run it to install. Then start the engine with start-engine.cmd.'
+Write-Host 'Run it to install. The app starts the engine by itself.'
 
 if ($Run) { Start-Process $setup.FullName }

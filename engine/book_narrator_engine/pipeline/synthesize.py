@@ -28,7 +28,7 @@ import json
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from os import cpu_count
 from pathlib import Path
 
@@ -84,6 +84,9 @@ class ChapterAudio:
     #: what a listener hears, and the spread of these across a book is the
     #: number that says whether it plays evenly.
     final_lufs: float | None = None
+    #: Sentences the engine could not say. `skipped` also holds these, among
+    #: figures that were never meant to be spoken; this is only the failures.
+    failed: list[str] = field(default_factory=list)
 
 
 def _ffmpeg() -> str:
@@ -272,6 +275,7 @@ def synthesize_chapter(
     asides = commentary_sentences(chapter) if commentary_voice else set()
     jobs: list[tuple[str, str, str, str]] = []
     skipped: list[str] = []
+    failed: list[str] = []
     for sid, kind, text in units:
         spoken = _text_for(sid, kind, text, figures)
         if spoken:
@@ -320,6 +324,7 @@ def synthesize_chapter(
                 for (sid, kind, _, _), clip in zip(batch, clips):
                     if clip.size == 0:
                         skipped.append(sid)
+                        failed.append(sid)
                         continue
                     write(np.ascontiguousarray(clip, dtype=np.float32).tobytes())
                     spans.append((sid, kind, cursor, cursor + clip.size))
@@ -425,6 +430,7 @@ def synthesize_chapter(
         limit_db=limit_db,
         peak_limited=peak_limited,
         final_lufs=final_lufs,
+        failed=failed,
     )
 
 

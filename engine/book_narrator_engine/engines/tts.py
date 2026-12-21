@@ -85,6 +85,54 @@ def engine_for(voice: str, *, voices_dir=None):
     return KokoroEngine()
 
 
+def engine_name(voice: str, *, voices_dir=None) -> tuple[str, str]:
+    """(engine, exact model) for a voice id, as the manifest records them.
+
+    Same four shapes of id as `engine_for`, read without building an engine:
+    Kokoro loads its model on construction, and a clone deleted since the
+    recording must still be credited to the engine that read it.
+    """
+    from ..store.voices import VoiceStore
+    from .nano import BUILTIN_VOICE as NANO_BUILTIN
+    from .pocket import is_preset
+
+    if voice == NANO_BUILTIN or voice.startswith("cb:"):
+        return "nano", "chatterbox-nano"
+    if voice.startswith("pk:") or is_preset(voice):
+        return "pocket", "kyutai-pocket-tts"
+    if voices_dir is not None and voice in VoiceStore(voices_dir).clips():
+        return "pocket", "kyutai-pocket-tts"
+    return "kokoro", "kokoro-82m"
+
+
+def voice_label(voice: str, *, voices_dir=None) -> str:
+    """The name the phone shows for a voice: "Karen Savage", not "pk:karen_savage".
+
+    A clone's name comes from the voice store; if the clone has been deleted
+    since, its id is tidied instead. Presets and Kokoro voices are their own
+    names title-cased, which is what `GET /voices` shows for them too.
+    """
+    from ..store.voices import VoiceStore
+    from .nano import BUILTIN_VOICE as NANO_BUILTIN
+    from .pocket import PREFIX as POCKET_PREFIX
+
+    if voice == NANO_BUILTIN:
+        return "Nano"
+    if voice.startswith(("pk:", "cb:")):
+        name = voice[3:]
+    elif voice.startswith(POCKET_PREFIX):
+        name = voice[len(POCKET_PREFIX):]
+    elif voice[:3] in {"af_", "am_", "bf_", "bm_"}:
+        name = voice[3:]
+    else:
+        name = voice
+    if voices_dir is not None:
+        stored = VoiceStore(voices_dir).get(name)
+        if stored is not None:
+            return stored.label
+    return name.replace("_", " ").title()
+
+
 class KokoroEngine:
     """Kokoro-82M via ONNX Runtime on CPU.
 

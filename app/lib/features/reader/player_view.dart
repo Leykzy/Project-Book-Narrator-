@@ -15,6 +15,7 @@ import '../../widgets/play_pause_icon.dart';
 import '../../widgets/skip_icon.dart';
 import 'chapters_screen.dart';
 import 'player_screen.dart';
+import 'skip_matter.dart';
 import 'speed_sleep_sheet.dart';
 
 class PlayerView extends StatelessWidget {
@@ -123,7 +124,10 @@ class PlayerView extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Flexible(
+                // Expanded, not Flexible: sized to its text, this area grew and
+                // shrank with every sentence and the controls under it jumped,
+                // so a tap aimed at the Skip button could land on the slider.
+                Expanded(
                   flex: 4,
                   child: SingleChildScrollView(
                     child: Column(
@@ -136,6 +140,7 @@ class PlayerView extends StatelessWidget {
                     ),
                   ),
                 ),
+                SkipMatterButton(playback: playback),
                 _Scrubber(playback: playback, clock: _clock),
                 _StepRow(playback: playback),
                 _Transport(playback: playback),

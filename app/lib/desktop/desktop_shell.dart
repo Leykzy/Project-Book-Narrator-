@@ -208,7 +208,11 @@ class _EngineBox extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                up ? 'Engine running' : 'Engine stopped',
+                up
+                    ? 'Engine running'
+                    : engine.starting
+                    ? 'Engine starting…'
+                    : 'Engine stopped',
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -219,7 +223,9 @@ class _EngineBox extends StatelessWidget {
           Text(
             up
                 ? '$phones phone${phones == 1 ? '' : 's'} · Wi-Fi sync on'
-                : 'Run "book-narrator engine"',
+                : engine.starting
+                ? 'This can take a minute'
+                : 'Start it from Library',
             // maxLines, because this box sits hard against the bottom of the
             // window and a third line was being clipped.
             maxLines: 2,

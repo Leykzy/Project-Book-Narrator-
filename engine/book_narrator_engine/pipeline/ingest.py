@@ -20,6 +20,50 @@ from typing import Literal
 
 import pymupdf
 
+# Project Gutenberg qualifies an author with dates: "active 6th century B.C.
+# Sunzi", "Austen, Jane, 1775-1817". A cover wants the name.
+# Greedy: "active 6th century B.C. Sunzi" has to lose everything up to the
+# LAST date word, not stop at "century".
+_AUTHOR_ACTIVE = re.compile(
+    r"^\s*(?:active|fl\.?|flourished)\s+.*\b(?:B\.?\s?C\.?(?:E\.?)?|A\.?\s?D\.?|"
+    r"C\.?E\.?|century|\d{3,4})\s+",
+    re.I,
+)
+# A trailing comma-separated part with a digit in it is dates: ", 1775-1817",
+# ", 427? BCE-347? BCE".
+_AUTHOR_DATES = re.compile(r",[^,]*\d[^,]*$")
+
+
+def _tidy_author(name: str) -> str | None:
+    name = _AUTHOR_DATES.sub("", _AUTHOR_ACTIVE.sub("", name or "")).strip(" ,;")
+    # "Austen, Jane" is a catalogue sort form; a cover says "Jane Austen".
+    if name.count(",") == 1:
+        last, first = (part.strip() for part in name.split(","))
+        if last and first:
+            name = f"{first} {last}"
+    return name or None
+
+
+def read_author(source: Path, fmt: str) -> str | None:
+    """The author named in the book's own metadata, or None.
+
+    Never guessed from the text: a wrong name on the cover is worse than none.
+    """
+    names: list[str] = []
+    try:
+        if fmt == "epub":
+            from ebooklib import epub
+
+            book = epub.read_epub(str(source))
+            names = [n for n, _ in book.get_metadata("DC", "creator")]
+        else:
+            with pymupdf.open(str(source)) as doc:
+                names = [(doc.metadata or {}).get("author") or ""]
+    except Exception:
+        return None
+    tidy = [t for t in (_tidy_author(n) for n in names) if t]
+    return " & ".join(dict.fromkeys(tidy)) or None
+
 Format = Literal["epub", "pdf", "images"]
 Route = Literal["extract", "ocr", "blank"]
 

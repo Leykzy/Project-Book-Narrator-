@@ -326,32 +326,56 @@ class _EngineDown extends StatelessWidget {
   const _EngineDown({required this.engine});
   final EngineClient engine;
 
+  Future<void> _choose() async {
+    final folder = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Choose the Book Narrator folder',
+    );
+    if (folder != null) await engine.useEngineFolder(folder);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final ink = theme.colorScheme.onErrorContainer;
+    // Starting is not an error, so it does not get to be red.
+    final starting = engine.starting;
     return Card(
-      color: theme.colorScheme.errorContainer,
+      color: starting ? null : theme.colorScheme.errorContainer,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Row(
           children: [
-            Icon(Icons.power_off, color: theme.colorScheme.onErrorContainer),
+            if (starting)
+              const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              )
+            else
+              Icon(Icons.power_off, color: ink),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                engine.lastError ??
-                    'The engine is not running. Start it with '
-                        '"book-narrator engine".',
-                style: TextStyle(
-                  color: theme.colorScheme.onErrorContainer,
-                  height: 1.4,
-                ),
+                starting
+                    ? 'Starting the engine. The first time after the PC '
+                          'starts can take up to a minute.'
+                    : engine.startProblem ?? 'The engine is not running.',
+                style: TextStyle(color: starting ? null : ink, height: 1.4),
               ),
             ),
-            TextButton(
-              onPressed: engine.refreshAll,
-              child: const Text('Retry'),
-            ),
+            if (!starting) ...[
+              const SizedBox(width: 12),
+              if (engine.needsFolder)
+                FilledButton(
+                  onPressed: _choose,
+                  child: const Text('Choose folder'),
+                )
+              else
+                FilledButton(
+                  onPressed: engine.startEngine,
+                  child: const Text('Start engine'),
+                ),
+            ],
           ],
         ),
       ),

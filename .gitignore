@@ -26,3 +26,7 @@ app/.dart_tool/
 app/android/.gradle/
 app/android/local.properties
 app/windows/flutter/ephemeral/
+
+# Cloned voices are recordings of real people, and this repository is going public.
+/voices/
+/packaging/windows/out/

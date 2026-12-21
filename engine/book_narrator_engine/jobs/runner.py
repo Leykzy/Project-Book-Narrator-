@@ -95,7 +95,8 @@ class JobRunner:
         )
         self._thread.start()
 
-    def stop(self, timeout: float = 10.0) -> None:
+    def stop(self, timeout: float = 10.0) -> bool:
+        """Ask the loop to finish. False if a job is still mid-stage."""
         self._stop.set()
         self._pause_current.set()
         self._wake.set()
@@ -103,6 +104,7 @@ class JobRunner:
         if t is not None:
             t.join(timeout=timeout)
         self._thread = None
+        return t is None or not t.is_alive()
 
     def nudge(self) -> None:
         """Tell the loop there may be work, instead of waiting for the poll."""

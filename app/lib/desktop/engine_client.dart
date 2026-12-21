@@ -15,6 +15,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'engine_launcher.dart';
+
 const engineBase = 'http://127.0.0.1:8765';
 
 class EngineException implements Exception {
@@ -114,8 +116,9 @@ class EngineVoice {
 /// shows some slice of the same thing, and one socket feeding one object is
 /// both simpler and the only way the sidebar badge stays honest.
 class EngineClient extends ChangeNotifier {
-  EngineClient({Dio? dio})
-    : _dio =
+  EngineClient({Dio? dio, EngineLauncher? launcher})
+    : _launcher = launcher ?? EngineLauncher(),
+      _dio =
           dio ??
           Dio(
             BaseOptions(
@@ -126,6 +129,7 @@ class EngineClient extends ChangeNotifier {
           );
 
   final Dio _dio;
+  final EngineLauncher _launcher;
 
   List<JobView> _jobs = const [];
   List<ReadyBook> _books = const [];
@@ -153,11 +157,99 @@ class EngineClient extends ChangeNotifier {
   Timer? _retry;
   bool _disposed = false;
 
+  bool _starting = false;
+
+  /// True from pressing Start until the engine answers or gives up.
+  bool get starting => _starting;
+
+  bool _needsFolder = false;
+
+  /// The engine could not be found, so someone has to say where it is.
+  bool get needsFolder => _needsFolder;
+
+  String? _startProblem;
+
+  /// Why the last attempt to start it failed, in words.
+  String? get startProblem => _startProblem;
+
   // ---- lifecycle -------------------------------------------------------
 
   Future<void> start() async {
     await refreshAll();
     _listen();
+    // Opening the app is asking for it to work. Only here, once: an engine
+    // stopped from Settings stays stopped until it is asked for again.
+    if (!_connected) await startEngine();
+  }
+
+  /// Start the engine and wait for it to answer.
+  ///
+  /// This is what the Retry button should always have done. It used to ask
+  /// the engine whether it was running, which it was not.
+  Future<void> startEngine() async {
+    if (_starting || _connected) return;
+    _starting = true;
+    _startProblem = null;
+    notifyListeners();
+    try {
+      // It may simply have come back on its own.
+      await refreshStatus();
+      if (_connected) return;
+
+      final root = _launcher.locate();
+      _needsFolder = root == null;
+      if (root == null) {
+        _startProblem =
+            'Book Narrator does not know where its engine is. Choose the '
+            'folder you keep it in: the one with "engine" inside.';
+        return;
+      }
+      await _launcher.launch(root);
+      // Python, then the book libraries: a few seconds warm, much longer the
+      // first time after the PC starts.
+      final until = DateTime.now().add(const Duration(seconds: 90));
+      while (!_disposed && !_connected && DateTime.now().isBefore(until)) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        await refreshStatus();
+      }
+      if (_connected) {
+        await refreshAll();
+      } else {
+        _startProblem =
+            'The engine was started but has not answered. Its log says why: '
+            '${EngineLauncher.logIn(root)}';
+      }
+    } on ProcessException catch (e) {
+      _startProblem = 'The engine would not start. ${e.message}';
+    } finally {
+      _starting = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Point the app at the engine, then start it.
+  Future<void> useEngineFolder(String folder) async {
+    if (!_launcher.remember(folder)) {
+      _startProblem =
+          'The engine is not in $folder. Choose the folder that has '
+          '"engine" inside it.';
+      notifyListeners();
+      return;
+    }
+    await startEngine();
+  }
+
+  /// Stop it. A chapter being recorded is recorded again next time; the
+  /// finished ones are kept.
+  Future<void> stopEngine() async {
+    try {
+      await _dio.post(
+        '/shutdown',
+        options: Options(headers: {'X-Book-Narrator': '1'}),
+      );
+    } on DioException catch (e) {
+      throw EngineException(_describe(e));
+    }
   }
 
   void _listen() {
@@ -390,8 +482,8 @@ class EngineClient extends ChangeNotifier {
         : null;
     if (detail != null) return detail;
     return switch (e.type) {
-      DioExceptionType.connectionError || DioExceptionType.connectionTimeout =>
-        'The engine is not running. Start it with "book-narrator engine".',
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout => 'The engine is not running.',
       _ => e.message ?? 'The engine did not answer.',
     };
   }

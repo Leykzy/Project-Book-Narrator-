@@ -13,10 +13,8 @@
 ; .venv-cbmaster - because Kokoro, Pocket TTS and Chatterbox Nano cannot
 ; share a numpy. Together with the models they come to several gigabytes.
 ; Freezing that into a Setup.exe is its own project, so the engine still
-; runs from the repository: `start-engine.cmd` in the repository root.
-;
-; So the installer says so on the last page rather than leaving you with an
-; app that opens and reports it cannot reach anything.
+; runs from the repository. The app finds it there and starts it itself - see
+; app/lib/desktop/engine_launcher.dart - so no terminal is involved.
 
 #define AppName "Book Narrator"
 #define AppVersion "1.0.0"
@@ -85,10 +83,8 @@ begin
   if CurPageID = wpFinished then
     WizardForm.FinishedLabel.Caption :=
       'Book Narrator is installed.' + #13#10 + #13#10 +
-      'The app is the interface only. Before it can do anything, start the ' +
-      'processing engine by running start-engine.cmd in the Book Narrator ' +
-      'repository. Until the engine is running the app will say it cannot ' +
-      'reach it, which is honest rather than broken.' + #13#10 + #13#10 +
-      'The engine is not bundled because it is a multi-gigabyte Python ' +
-      'stack with three separate virtualenvs.';
+      'It starts its processing engine by itself when you open it. If it ' +
+      'cannot find the engine, it asks once for the folder you keep it in.' + #13#10 + #13#10 +
+      'The engine is not part of this installer: it is a multi-gigabyte ' +
+      'Python stack that stays where you set it up.';
 end;

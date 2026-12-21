@@ -10,6 +10,8 @@ It is the same routing pass the pipeline runs, just reported instead of acted on
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -399,6 +401,14 @@ def engine(
     from .sync.server import PairingWindow
     from .sync.server import create_app as create_sync_app
     from .sync.store import SyncStore
+    from . import service
+
+    # Before anything else touches the queue - see `claim_port`.
+    claimed = service.claim_port(port)
+    if claimed is None:
+        console.print(f"[yellow]An engine is already running on port {port}.[/]")
+        raise typer.Exit(1)
+    service.register(Path.cwd())
 
     jobs = JobStore(db)
     sync = SyncStore(db_path=sync_db, packages_dir=packages)
@@ -418,6 +428,11 @@ def engine(
         broadcaster=bus, pairing=pairing,
         watch_folder=None if no_watch else watch,
         voices_dir=voices,
+        on_shutdown=lambda: setattr(server, "should_exit", True),
+    )
+    # A phone or the app holding a socket open must not keep it alive.
+    server = uvicorn.Server(
+        uvicorn.Config(api, log_level="warning", timeout_graceful_shutdown=3)
     )
 
     watcher: WatchFolder | None = None
@@ -473,7 +488,7 @@ def engine(
         with contextlib.ExitStack() as stack:
             if not no_sync and not no_mdns:
                 stack.enter_context(advertise(sync_port))
-            uvicorn.run(api, host="127.0.0.1", port=port, log_level="warning")
+            server.run(sockets=[claimed])
     finally:
         if sync_server is not None:
             sync_server.should_exit = True
@@ -481,7 +496,17 @@ def engine(
             sync_thread.join(timeout=5)
         if watcher is not None:
             watcher.stop()
-        runner.stop()
+        finished = runner.stop(timeout=3)
+        if not finished:
+            # A book is mid-chapter, and Python would wait at exit for every
+            # sentence already handed to the thread pool: minutes of a hidden
+            # process still using the CPU after someone pressed Stop. The
+            # chapter is recorded again whole next time, and `reclaim_running`
+            # puts the job back in the queue, so there is nothing to wait for.
+            # The voice worker exits when its pipe closes.
+            logging.shutdown()
+            sys.stdout.flush()
+            os._exit(0)
         jobs.close()
         sync.close()
 
