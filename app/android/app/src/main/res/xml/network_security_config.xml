@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The sync server is a PC on the home Wi-Fi, reached over plain HTTP at an
+  address that changes whenever the router feels like it. Android 9+ blocks
+  cleartext by default, and a network security config cannot express "any
+  RFC1918 address" - it matches domains, not CIDR ranges.
+
+  So cleartext is permitted, and the restriction that actually matters is
+  enforced at the other end: the server refuses every request that does not
+  come from a private address (sync/server.py). Nothing in this app ever
+  talks to the internet.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -15,6 +15,7 @@ the wrong line.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from ..contracts import (
     Chapter,
@@ -90,14 +91,48 @@ class _Ids:
         return self._sentence
 
 
+@dataclass(frozen=True)
+class FigureSource:
+    """Where a figure came from, for Stage 4 to find the picture again.
+
+    Not part of the Chapter model, because chapter.schema.json has no room
+    for it: a figure block there carries only `figure_id`, `page` and
+    `bbox`, and the caption belongs to figures.json, which is one file for
+    the whole book. This is the bridge between the two.
+    """
+
+    figure_id: str
+    chapter: int
+    caption: str | None = None
+    #: EPUB: the image href inside the package. PDF: None.
+    src: str | None = None
+    page: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    #: The prose immediately around the figure, which is what makes the
+    #: description about the book's point rather than about boxes and
+    #: arrows. README §4.
+    context: str | None = None
+
+
+#: How much prose either side of a figure to send with it.
+CONTEXT_CHARS = 600
+
+
 def segment_chapter(
-    raw: RawChapter, number: int, figure_counter: list[int] | None = None
+    raw: RawChapter,
+    number: int,
+    figure_counter: list[int] | None = None,
+    found: list[FigureSource] | None = None,
 ) -> Chapter:
     """Convert one raw chapter into the contract Chapter model.
 
     figure_counter is a one-element list used as a book-wide running total, because
     figure ids are unique across the BOOK while block and sentence ids restart each
     chapter.
+
+    found, when given, collects a [FigureSource] per figure in the same
+    order the ids are assigned — the same accumulator idiom, for the data
+    the Chapter model has nowhere to put.
     """
     if figure_counter is None:
         figure_counter = [0]
@@ -148,9 +183,27 @@ def segment_chapter(
 
         elif rb.kind == "figure":
             figure_counter[0] += 1
+            figure_id = f"fig_{figure_counter[0]:04d}"
             blocks.append(
-                FigureBlock(id=ids.block(), figure_id=f"fig_{figure_counter[0]:04d}")
+                FigureBlock(
+                    id=ids.block(),
+                    figure_id=figure_id,
+                    page=rb.page,
+                    bbox=list(rb.bbox) if rb.bbox else None,
+                )
             )
+            if found is not None:
+                found.append(
+                    FigureSource(
+                        figure_id=figure_id,
+                        chapter=number,
+                        caption=rb.caption or None,
+                        src=rb.src,
+                        page=rb.page,
+                        bbox=rb.bbox,
+                        context=_context_around(raw.blocks, rb),
+                    )
+                )
 
     return Chapter(
         chapter=number,
@@ -160,11 +213,44 @@ def segment_chapter(
     )
 
 
-def segment_book(raw_chapters: list[RawChapter]) -> list[Chapter]:
+def _context_around(blocks: list[RawBlock], figure: RawBlock) -> str | None:
+    """The prose on either side of a figure.
+
+    README §4 asks for "the paragraph that references it". Taking both
+    neighbours rather than only the one before, because a book is as likely
+    to say "Figure 3.2 shows..." after the picture as to lead up to it.
+    """
+    try:
+        at = blocks.index(figure)
+    except ValueError:
+        return None
+
+    def prose(block: RawBlock) -> str:
+        return block.text.strip() if block.kind in ("paragraph", "heading") else ""
+
+    before = ""
+    for block in reversed(blocks[:at]):
+        before = prose(block)
+        if before:
+            break
+
+    after = ""
+    for block in blocks[at + 1 :]:
+        after = prose(block)
+        if after:
+            break
+
+    joined = " ".join(p for p in (before, after) if p).strip()
+    return joined[:CONTEXT_CHARS] or None
+
+
+def segment_book(
+    raw_chapters: list[RawChapter], found: list[FigureSource] | None = None
+) -> list[Chapter]:
     """Segment every chapter, numbering them from 1 in reading order."""
     figure_counter = [0]
     return [
-        segment_chapter(raw, n, figure_counter)
+        segment_chapter(raw, n, figure_counter, found)
         for n, raw in enumerate(raw_chapters, 1)
     ]
 

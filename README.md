@@ -286,7 +286,7 @@ book-narrator/
 │   └── book_narrator_engine/
 │       ├── api/                 # FastAPI: local API (8765) + LAN sync API (8766)
 │       ├── pipeline/            # ingest.py, extract.py, ocr.py, clean.py, figures.py, tts.py, package.py
-│       ├── engines/             # interfaces + implementations (paddle, qwen_vl, kokoro, chatterbox)
+│       ├── engines/             # interfaces + implementations (paddle, qwen_vl, kokoro, pocket, nano)
 │       ├── jobs/                # queue, model manager
 │       ├── store/               # SQLite models, file layout
 │       └── sync/                # zeroconf, pairing, drive (later)

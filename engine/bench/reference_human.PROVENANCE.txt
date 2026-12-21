@@ -1,0 +1,41 @@
+reference_human.wav - the human reference clip for the Phase 6 TTS benchmark
+============================================================================
+
+WHY THIS FILE EXISTS
+Cloning a clean synthetic clip (a Kokoro sample) is the easy case: no room
+tone, no breath, no irregular pacing. Two TTS models cloning a third TTS
+model's output cannot be told apart. A real, home-recorded human narrator is
+the case the app is actually for, so it is the case the benchmark uses.
+
+Deliberately NOT a recording of the project's owner. This repository is going
+public (Phase 7), and a personal voice print should not be committed to it.
+A real voice can be swapped in locally at any time with:
+    uv run python bench/tts_bench.py --clip <your-recording>
+
+SOURCE
+  Work      : Pride and Prejudice (Jane Austen), chapter 3
+  Reader    : Karen Savage (solo)
+  Collection: LibriVox, hosted by the Internet Archive
+  Item      : https://archive.org/details/pride_prejudice_krs_librivox
+  File      : pride_and_prejudice_03_austen_64kb.mp3
+  Licence   : Public domain
+              http://creativecommons.org/licenses/publicdomain/
+              (LibriVox recordings are public domain in the USA; verify the
+              status of the underlying work in your own country.)
+
+HOW IT WAS MADE
+  ffmpeg -ss 90 -t 26 -i pride_and_prejudice_03_austen_64kb.mp3 \
+         -ac 1 -ar 24000 -c:a pcm_s16le reference_human.wav
+
+  Offset 90s skips the spoken LibriVox intro boilerplate at the head of every
+  chapter file, landing in continuous narration.
+
+  NOT loudness-normalised, on purpose: book_narrator_engine/store/voices.py
+  converts an incoming clip to mono and nothing else. Normalising here would
+  benchmark a preprocessing step the app does not perform. Peak is 0.313,
+  which is quiet but typical of a home recording - if a model handles that
+  badly, that is a real finding about the model.
+
+MEASURED
+  26.00 s, mono, 24000 Hz, peak 0.313, rms 0.0215
+  No near-silent 2-second block in 13, i.e. continuous speech throughout.

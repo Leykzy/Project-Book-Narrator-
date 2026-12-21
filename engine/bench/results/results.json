@@ -1,0 +1,140 @@
+{
+  "clip": "C:\\Users\\lekan\\Project book narrator\\engine\\bench\\reference_human.wav",
+  "cores": 12,
+  "temp_before_c": null,
+  "temp_after_c": null,
+  "results": [
+    {
+      "key": "nano",
+      "label": "Chatterbox Nano (110M, GPT-2 small)",
+      "tag": "C",
+      "notes": "needs chatterbox from git master; PyPI 0.1.7 has no nano flag",
+      "sentences": [
+        {
+          "id": "s1_narration",
+          "probes": "plain narration \u2014 the baseline every model should manage",
+          "audio_seconds": 5.8,
+          "wall_seconds": 18.06,
+          "rtf": 3.11,
+          "peak_abs": 0.745,
+          "file": "C_s1_narration.wav"
+        },
+        {
+          "id": "s2_question",
+          "probes": "rising intonation \u2014 flat models give this away immediately",
+          "audio_seconds": 4.4,
+          "wall_seconds": 13.12,
+          "rtf": 2.98,
+          "peak_abs": 0.602,
+          "file": "C_s2_question.wav"
+        },
+        {
+          "id": "s3_emphasis",
+          "probes": "emotional emphasis \u2014 the reason we want Chatterbox at all",
+          "audio_seconds": 7.52,
+          "wall_seconds": 20.99,
+          "rtf": 2.79,
+          "peak_abs": 0.681,
+          "file": "C_s3_emphasis.wav"
+        },
+        {
+          "id": "s4_dialogue",
+          "probes": "two speakers in one line \u2014 prosody must shift mid-sentence",
+          "audio_seconds": 5.0,
+          "wall_seconds": 14.84,
+          "rtf": 2.97,
+          "peak_abs": 0.514,
+          "file": "C_s4_dialogue.wav"
+        },
+        {
+          "id": "s5_long",
+          "probes": "long and clause-heavy \u2014 where attention and pacing drift",
+          "audio_seconds": 17.12,
+          "wall_seconds": 46.76,
+          "rtf": 2.73,
+          "peak_abs": 1.006,
+          "file": "C_s5_long.wav"
+        }
+      ],
+      "ok": true,
+      "load_seconds": 21.23,
+      "sample_rate": 24000,
+      "voice_seconds": 4.98,
+      "total_wall_seconds": 144.9,
+      "peak_rss_mb": 4231.9,
+      "cpu_percent_median": 394.3,
+      "cpu_percent_peak": 765.5,
+      "cores_busy_median": 3.94,
+      "rtf_median": 2.97,
+      "rtf_mean": 2.92,
+      "audio_total_seconds": 39.84,
+      "compute_total_seconds": 113.77
+    },
+    {
+      "key": "pocket",
+      "label": "Kyutai Pocket TTS (100M)",
+      "tag": "D",
+      "notes": "gated weights: accept terms on HF and `hf auth login` first",
+      "sentences": [
+        {
+          "id": "s1_narration",
+          "probes": "plain narration \u2014 the baseline every model should manage",
+          "audio_seconds": 5.2,
+          "wall_seconds": 2.79,
+          "rtf": 0.54,
+          "peak_abs": 0.253,
+          "file": "D_s1_narration.wav"
+        },
+        {
+          "id": "s2_question",
+          "probes": "rising intonation \u2014 flat models give this away immediately",
+          "audio_seconds": 3.6,
+          "wall_seconds": 1.83,
+          "rtf": 0.51,
+          "peak_abs": 0.158,
+          "file": "D_s2_question.wav"
+        },
+        {
+          "id": "s3_emphasis",
+          "probes": "emotional emphasis \u2014 the reason we want Chatterbox at all",
+          "audio_seconds": 6.24,
+          "wall_seconds": 2.82,
+          "rtf": 0.45,
+          "peak_abs": 0.236,
+          "file": "D_s3_emphasis.wav"
+        },
+        {
+          "id": "s4_dialogue",
+          "probes": "two speakers in one line \u2014 prosody must shift mid-sentence",
+          "audio_seconds": 4.88,
+          "wall_seconds": 2.27,
+          "rtf": 0.46,
+          "peak_abs": 0.112,
+          "file": "D_s4_dialogue.wav"
+        },
+        {
+          "id": "s5_long",
+          "probes": "long and clause-heavy \u2014 where attention and pacing drift",
+          "audio_seconds": 14.96,
+          "wall_seconds": 7.29,
+          "rtf": 0.49,
+          "peak_abs": 0.209,
+          "file": "D_s5_long.wav"
+        }
+      ],
+      "ok": true,
+      "load_seconds": 0.9,
+      "sample_rate": 24000,
+      "voice_seconds": 5.59,
+      "total_wall_seconds": 32.4,
+      "peak_rss_mb": 1544.5,
+      "cpu_percent_median": 156.0,
+      "cpu_percent_peak": 170.7,
+      "cores_busy_median": 1.56,
+      "rtf_median": 0.49,
+      "rtf_mean": 0.49,
+      "audio_total_seconds": 34.88,
+      "compute_total_seconds": 17.0
+    }
+  ]
+}

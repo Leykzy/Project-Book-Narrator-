@@ -392,7 +392,18 @@ def _blocks_for_page(
             blocks.append(RawBlock(kind="paragraph", text=text))
         buffer.clear()
 
+    # Two different boxes for two different jobs. `regions` are the grown
+    # crop areas, used to emit the figure blocks below. `label_zones` are the
+    # artwork alone, used to decide what is NOT prose — see
+    # figure_label_zones for why deleting must use the tighter of the two.
+    regions = figure_regions(page)
+    label_zones = figure_label_zones(page)
+
     for line in lines:
+        if _is_figure_label(line, label_zones):
+            # Deliberately no flush(): a label sitting between two lines of
+            # prose should join them, not split the paragraph in two.
+            continue
         is_heading = (
             line.size >= body_size * HEADING_RATIO
             and len(line.text) <= HEADING_MAX_CHARS
@@ -429,13 +440,196 @@ def _blocks_for_page(
             # Best-effort: a table-finding failure must not cost us the page's text.
             pass
 
-    for info in page.get_image_info():
-        rect = pymupdf.Rect(info["bbox"])
-        if abs(rect.get_area()) < 10_000:  # decorative rules, bullets, logos
-            continue
-        blocks.append(RawBlock(kind="figure", src=None))
+    for rect in regions:
+        blocks.append(
+            RawBlock(
+                kind="figure",
+                src=None,
+                page=page.number + 1,
+                bbox=(rect.x0, rect.y0, rect.x1, rect.y1),
+            )
+        )
 
     return blocks
+
+
+#: Below this a "figure" is a rule, a bullet or a logo, not something worth
+#: describing. Area in PDF points squared.
+MIN_FIGURE_AREA = 10_000
+
+#: How far outside a drawing to look for labels that belong to it. A parse
+#: tree's node names are page text sitting on top of vector strokes, not part
+#: of any image, so a region cropped to the strokes alone cuts them in half.
+LABEL_MARGIN = 12.0
+
+#: A line must be essentially WHOLLY inside the artwork to be deleted. At
+#: 0.75 the last line of a paragraph beside a chart was being removed.
+LABEL_OVERLAP = 0.97
+
+#: Both sides of a candidate, before deleting any text on account of it. A
+#: diagram is two-dimensional; a rule, an underline and a table-of-contents
+#: dotted leader are all long and thin, and all are vector drawings that
+#: `get_drawings` reports exactly like a diagram. Without this, a contents
+#: page loses its entries and body paragraphs lose their last line.
+MIN_LABEL_ZONE_SIDE = 90.0
+
+#: Diagram labels are short: "front end", "errors", "<id:x>". A LONG line
+#: inside a figure's bounds is prose that the layout happened to wrap around
+#: the picture, and dropping it would delete a real sentence from the book.
+#: This is the guard that keeps the rule conservative.
+LABEL_MAX_CHARS = 60
+
+
+def _is_figure_label(line: _Line, regions: list[pymupdf.Rect]) -> bool:
+    """Is this line part of a diagram rather than part of the text?
+
+    On a slide a diagram's labels are page text like any other, so Stage 2
+    swept them into the surrounding paragraph and Stage 5 read them aloud as
+    a sentence: "back code end end errors Implications: intermediate
+    representation (IR) front end maps legal code into IR back end...". The
+    listener heard a stream of disconnected words, and then heard the same
+    diagram described properly a moment later.
+
+    The regions are already known — `figure_regions` computes them to grow
+    each crop around exactly these labels — so the words that go into the
+    picture can be taken out of the prose.
+    """
+    if len(line.text) > LABEL_MAX_CHARS:
+        return False
+    box = pymupdf.Rect(line.bbox)
+    area = abs(box.get_area())
+    if box.is_empty or area <= 0:
+        return False
+    for region in regions:
+        overlap = pymupdf.Rect(box) & region
+        if not overlap.is_empty and abs(overlap.get_area()) / area >= LABEL_OVERLAP:
+            return True
+    return False
+
+
+def figure_label_zones(page: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Where a line of text would be part of a picture rather than prose.
+
+    The ARTWORK plus a small margin — deliberately not the grown crop region
+    that `figure_regions` returns. The grown region swallows any word near
+    it and then merges with its neighbours, so on a prose page one
+    decorative rule can chain a region across a column of body text. Using
+    it to delete text removed the last line of real paragraphs: "that will
+    define your future self.", "percent better every day counts for a lot in
+    the long-run." Those are sentences, not labels.
+
+    Growing is right for CROPPING, where including a stray word costs
+    nothing. It is wrong for DELETING, where including a stray word costs a
+    sentence.
+    """
+    # EMBEDDED IMAGES only, never vector drawings. A bitmap on the page is
+    # unambiguously a picture; `get_drawings` reports rules, underlines,
+    # table borders and contents-page leaders identically to a diagram, and
+    # clusters of them sprawl across body text.
+    out: list[pymupdf.Rect] = []
+    for info in page.get_image_info():
+        rect = pymupdf.Rect(info["bbox"])
+        if abs(rect.get_area()) < MIN_FIGURE_AREA:
+            continue
+        if rect.width < MIN_LABEL_ZONE_SIDE or rect.height < MIN_LABEL_ZONE_SIDE:
+            continue
+        reach = rect + (-LABEL_MARGIN, -LABEL_MARGIN, LABEL_MARGIN, LABEL_MARGIN)
+        out.append((reach * page.rotation_matrix) & page.rect)
+    return out
+
+
+def _artwork(page: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Candidate figure areas in UNROTATED space, each with its margin."""
+    candidates: list[pymupdf.Rect] = []
+    for info in page.get_image_info():
+        rect = pymupdf.Rect(info["bbox"])
+        if abs(rect.get_area()) >= MIN_FIGURE_AREA:
+            candidates.append(rect)
+    strokes = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()]
+    for cluster in _merge(strokes, gap=LABEL_MARGIN):
+        if abs(cluster.get_area()) >= MIN_FIGURE_AREA:
+            candidates.append(cluster)
+    return [
+        c + (-LABEL_MARGIN, -LABEL_MARGIN, LABEL_MARGIN, LABEL_MARGIN)
+        for c in candidates
+    ]
+
+
+def figure_regions(page: pymupdf.Page) -> list[pymupdf.Rect]:
+    """Where the figures are on this page, as regions worth cropping.
+
+    Not simply `get_image_info()`. A diagram in a digital PDF is rarely one
+    embedded bitmap: Compiler Construction draws its parse trees as vector
+    strokes with the node labels set as ordinary page text on top. Cropping
+    to the image or the strokes alone produces a picture of circles and lines
+    with the words sliced off at the edge — which is exactly what the model
+    then fails to explain.
+
+    So each candidate region is grown to include any text that sits on or
+    just beside it, and overlapping regions are merged.
+
+    **Coordinate spaces.** `get_image_info`, `get_drawings` and `get_text`
+    all report UNROTATED coordinates, while `get_pixmap(clip=...)` and
+    `page.rect` are in the rotated, as-displayed space. On a 90-degree page
+    — Compiler Construction is landscape slides, so every page — passing one
+    to the other crops the wrong rectangle: the first figure pulled out of
+    this book was sideways and had its labels sliced off. The work is done
+    unrotated, where the data comes from, and the result is transformed once
+    on the way out, so everything downstream has display coordinates.
+    """
+    candidates: list[pymupdf.Rect] = []
+
+    for info in page.get_image_info():
+        rect = pymupdf.Rect(info["bbox"])
+        if abs(rect.get_area()) >= MIN_FIGURE_AREA:
+            candidates.append(rect)
+
+    # Vector artwork, which is how most textbook diagrams are actually drawn.
+    strokes = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()]
+    for cluster in _merge(strokes, gap=LABEL_MARGIN):
+        if abs(cluster.get_area()) >= MIN_FIGURE_AREA:
+            candidates.append(cluster)
+
+    if not candidates:
+        return []
+
+    words = [pymupdf.Rect(w[:4]) for w in page.get_text("words")]
+    grown: list[pymupdf.Rect] = []
+    for region in candidates:
+        reach = pymupdf.Rect(region) + (
+            -LABEL_MARGIN,
+            -LABEL_MARGIN,
+            LABEL_MARGIN,
+            LABEL_MARGIN,
+        )
+        box = pymupdf.Rect(region)
+        for word in words:
+            if reach.intersects(word):
+                box |= word
+        grown.append(box)
+
+    merged = [r for r in _merge(grown, gap=0.0) if abs(r.get_area()) >= MIN_FIGURE_AREA]
+    # Into display space, and only then clipped to the page as displayed.
+    return [(r * page.rotation_matrix) & page.rect for r in merged]
+
+
+def _merge(rects: list[pymupdf.Rect], *, gap: float) -> list[pymupdf.Rect]:
+    """Union rectangles that touch or nearly touch, repeatedly until stable."""
+    out = [pymupdf.Rect(r) for r in rects if not r.is_empty]
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(out)):
+            for j in range(i + 1, len(out)):
+                a = pymupdf.Rect(out[i]) + (-gap, -gap, gap, gap)
+                if a.intersects(out[j]):
+                    out[i] |= out[j]
+                    del out[j]
+                    changed = True
+                    break
+            if changed:
+                break
+    return out
 
 
 def extract_pdf(

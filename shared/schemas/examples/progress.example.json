@@ -1,4 +1,4 @@
 { "book_id": "9f3a1c2e4b5d6a7f8091a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f7",
-  "chapter": 3, "sid": "s2", "position_ms": 6820,
-  "segmenter_version": "1.0.0", "finished": false,
+  "chapter_id": "ch_003", "sid": "s2", "position_ms": 6820,
+  "segmenter_version": "1.0.0", "finished": false, "speed": 1.15,
   "updated_at": "2026-10-26T01:14:05Z", "device": "phone" }

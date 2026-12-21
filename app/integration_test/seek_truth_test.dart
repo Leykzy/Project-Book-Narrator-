@@ -44,8 +44,9 @@ void main() {
     book = UnpackedBook(
       dir: dir,
       manifest: Manifest.fromJson(
-          jsonDecode(await File('${dir.path}/manifest.json').readAsString())
-              as Map<String, dynamic>),
+        jsonDecode(await File('${dir.path}/manifest.json').readAsString())
+            as Map<String, dynamic>,
+      ),
     );
     timings = await book.timings('ch_001');
     player = AudioPlayer();
@@ -54,59 +55,76 @@ void main() {
 
   tearDownAll(() => player.dispose());
 
-  test('position advances from where the seek actually landed', () async {
-    const playMs = 900;
-    final drifts = <int>[];
+  test(
+    'position advances from where the seek actually landed',
+    () async {
+      const playMs = 900;
+      final drifts = <int>[];
 
-    for (var i = 4; i < timings.entries.length; i += 34) {
-      final t = timings.entries[i];
-      final target = (t.startMs - seekLeadMs).clamp(0, 1 << 30);
+      for (var i = 4; i < timings.entries.length; i += 34) {
+        final t = timings.entries[i];
+        final target = (t.startMs - seekLeadMs).clamp(0, 1 << 30);
 
-      await player.seek(Duration(milliseconds: target));
-      // NOT awaited: just_audio's play() completes when playback STOPS, not when
-      // it starts. Awaiting it here waits out the whole 12-minute chapter, which
-      // is what made this test time out rather than fail.
-      unawaited(player.play());
-      final started = DateTime.now();
-      // Sample the stream, not the cached value: this is driven by decoding.
-      await Future<void>.delayed(const Duration(milliseconds: playMs));
-      final elapsed = DateTime.now().difference(started).inMilliseconds;
-      final pos = player.position.inMilliseconds;
-      await player.pause();
+        await player.seek(Duration(milliseconds: target));
+        // NOT awaited: just_audio's play() completes when playback STOPS, not when
+        // it starts. Awaiting it here waits out the whole 12-minute chapter, which
+        // is what made this test time out rather than fail.
+        unawaited(player.play());
+        final started = DateTime.now();
+        // Sample the stream, not the cached value: this is driven by decoding.
+        await Future<void>.delayed(const Duration(milliseconds: playMs));
+        final elapsed = DateTime.now().difference(started).inMilliseconds;
+        final pos = player.position.inMilliseconds;
+        await player.pause();
 
-      // If the seek landed at `target`, position should now be about
-      // target + elapsed. Anything else is real seek error.
-      final expected = target + elapsed;
-      final drift = pos - expected;
-      drifts.add(drift);
+        // If the seek landed at `target`, position should now be about
+        // target + elapsed. Anything else is real seek error.
+        final expected = target + elapsed;
+        final drift = pos - expected;
+        drifts.add(drift);
+        // ignore: avoid_print
+        print(
+          'TRUTH ${t.sid.padRight(6)} target=$target played=$elapsed '
+          'pos=$pos expected~$expected drift=${drift}ms',
+        );
+      }
+
+      final worst = drifts.map((d) => d.abs()).reduce((a, b) => a > b ? a : b);
       // ignore: avoid_print
-      print('TRUTH ${t.sid.padRight(6)} target=$target played=$elapsed '
-          'pos=$pos expected~$expected drift=${drift}ms');
-    }
+      print('TRUTH SUMMARY n=${drifts.length} worst=${worst}ms');
 
-    final worst = drifts.map((d) => d.abs()).reduce((a, b) => a > b ? a : b);
-    // ignore: avoid_print
-    print('TRUTH SUMMARY n=${drifts.length} worst=${worst}ms');
+      // Wall-clock timing is itself loose on an emulator, so allow generous slack:
+      // what we are ruling out is a seek that misses by a sentence, not by 50ms.
+      expect(
+        worst,
+        lessThan(600),
+        reason: 'playback did not resume near the requested point',
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
 
-    // Wall-clock timing is itself loose on an emulator, so allow generous slack:
-    // what we are ruling out is a seek that misses by a sentence, not by 50ms.
-    expect(worst, lessThan(600),
-        reason: 'playback did not resume near the requested point');
-  }, timeout: const Timeout(Duration(minutes: 4)));
-
-  test('the audio after a seek is not silence', () async {
-    // A seek past the end, or into a hole, also reports a plausible position.
-    // Playing and confirming the position moves at all rules that out.
-    final t = timings.entries[timings.entries.length ~/ 2];
-    await player.seek(Duration(milliseconds: t.startMs));
-    unawaited(player.play());               // see above
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    final before = player.position.inMilliseconds;
-    await Future<void>.delayed(const Duration(milliseconds: 900));
-    final after = player.position.inMilliseconds;
-    await player.pause();
-    // ignore: avoid_print
-    print('ADVANCE before=$before after=$after delta=${after - before}ms');
-    expect(after - before, greaterThan(500), reason: 'playback did not advance');
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  test(
+    'the audio after a seek is not silence',
+    () async {
+      // A seek past the end, or into a hole, also reports a plausible position.
+      // Playing and confirming the position moves at all rules that out.
+      final t = timings.entries[timings.entries.length ~/ 2];
+      await player.seek(Duration(milliseconds: t.startMs));
+      unawaited(player.play()); // see above
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final before = player.position.inMilliseconds;
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      final after = player.position.inMilliseconds;
+      await player.pause();
+      // ignore: avoid_print
+      print('ADVANCE before=$before after=$after delta=${after - before}ms');
+      expect(
+        after - before,
+        greaterThan(500),
+        reason: 'playback did not advance',
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 }

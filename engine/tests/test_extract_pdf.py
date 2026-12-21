@@ -266,3 +266,103 @@ def test_tables_are_found_when_detection_is_enabled():
 def test_table_detection_can_be_turned_off():
     chapters = sg.segment_book(epdf.extract_pdf(MIXED, _plan(MIXED), detect_tables=False))
     assert not [b for c in chapters for b in c.blocks if b.type == "table"]
+
+
+# ---- diagram labels are not prose ---------------------------------------
+
+
+def _page_with(doc, *, image: bool, text_at):
+    """A page carrying either an embedded bitmap or vector strokes."""
+    import io
+
+    page = doc.new_page(width=400, height=400)
+    box = pymupdf.Rect(80, 80, 320, 320)
+    if image:
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (240, 240), (200, 200, 200)).save(buf, format="PNG")
+        page.insert_image(box, stream=buf.getvalue())
+    else:
+        page.draw_rect(box, color=(0, 0, 0), width=1)
+    for point, words in text_at:
+        page.insert_text(point, words, fontsize=11)
+    return page
+
+
+def test_labels_drawn_over_an_embedded_image_are_not_read_as_prose(tmp_path):
+    """A slide's diagram labels were being spoken as a sentence.
+
+    "back code end end errors Implications: intermediate representation..."
+    is what the listener actually heard before this.
+    """
+    doc = pymupdf.open()
+    _page_with(
+        doc,
+        image=True,
+        text_at=[((150, 200), "front end"), ((40, 370), "Real prose below.")],
+    )
+    path = tmp_path / "slide.pdf"
+    doc.save(str(path))
+    doc.close()
+
+    with pymupdf.open(str(path)) as d:
+        zones = epdf.figure_label_zones(d[0])
+        lines = epdf._page_lines(d[0])
+        dropped = [
+            line.text
+            for line in lines
+            if epdf._is_figure_label(line, zones)
+        ]
+    assert "front end" in dropped
+    assert "Real prose below." not in dropped
+
+
+def test_vector_rules_never_delete_text(tmp_path):
+    """The regression this nearly shipped with.
+
+    `get_drawings` reports rules, underlines, table borders and
+    contents-page dotted leaders exactly like a diagram, and clusters of
+    them sprawl across body text. Deleting on that basis removed the last
+    line of real paragraphs from Atomic Habits — "that will define your
+    future self." — and the entries off its contents page. Only embedded
+    IMAGES may delete text.
+    """
+    doc = pymupdf.open()
+    _page_with(
+        doc,
+        image=False,
+        text_at=[((150, 200), "inside the box"), ((40, 370), "below it")],
+    )
+    path = tmp_path / "ruled.pdf"
+    doc.save(str(path))
+    doc.close()
+
+    with pymupdf.open(str(path)) as d:
+        zones = epdf.figure_label_zones(d[0])
+        lines = epdf._page_lines(d[0])
+        dropped = [
+            line.text
+            for line in lines
+            if epdf._is_figure_label(line, zones)
+        ]
+    assert dropped == [], "vector artwork must never cost a line of text"
+
+
+def test_a_long_line_inside_a_figure_is_kept(tmp_path):
+    """Prose the layout wrapped around a picture is still prose."""
+    doc = pymupdf.open()
+    sentence = (
+        "This is a full sentence of real prose that happens to sit within "
+        "the bounds of the picture on this page."
+    )
+    _page_with(doc, image=True, text_at=[((90, 200), sentence)])
+    path = tmp_path / "wrapped.pdf"
+    doc.save(str(path))
+    doc.close()
+
+    with pymupdf.open(str(path)) as d:
+        zones = epdf.figure_label_zones(d[0])
+        for line in epdf._page_lines(d[0]):
+            if len(line.text) > epdf.LABEL_MAX_CHARS:
+                assert not epdf._is_figure_label(line, zones)

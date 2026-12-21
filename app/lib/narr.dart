@@ -37,12 +37,12 @@ class ChapterRef {
   bool get isBody => kind == 'body';
 
   factory ChapterRef.fromJson(Map<String, dynamic> j) => ChapterRef(
-        n: j['n'] as int,
-        id: j['id'] as String,
-        title: j['title'] as String? ?? '',
-        kind: j['kind'] as String? ?? 'body',
-        durationMs: j['duration_ms'] as int? ?? 0,
-      );
+    n: j['n'] as int,
+    id: j['id'] as String,
+    title: j['title'] as String? ?? '',
+    kind: j['kind'] as String? ?? 'body',
+    durationMs: j['duration_ms'] as int? ?? 0,
+  );
 }
 
 class Manifest {
@@ -56,6 +56,7 @@ class Manifest {
     required this.paletteSeed,
     required this.segmenterVersion,
     required this.footnotes,
+    required this.packageVersion,
   });
 
   final String bookId;
@@ -75,6 +76,11 @@ class Manifest {
   /// as a fact about this package rather than a setting you can change here.
   final String footnotes;
 
+  /// Bumped by the PC whenever a book is packaged again - re-voiced, or with
+  /// more chapters synthesised. Sync downloads a book again when the PC's
+  /// number is higher than the phone's, which is the whole update rule.
+  final int packageVersion;
+
   /// False for EPUB. The reader hides page chrome rather than inventing a number.
   final bool hasPageNumbers;
   final String voiceLabel;
@@ -90,6 +96,7 @@ class Manifest {
     final options = (j['options'] as Map?)?.cast<String, dynamic>() ?? const {};
     return Manifest(
       bookId: j['book_id'] as String,
+      packageVersion: j['package_version'] as int? ?? 1,
       title: j['title'] as String? ?? 'Untitled',
       author: j['author'] as String?,
       hasPageNumbers: source['has_page_numbers'] as bool? ?? false,
@@ -106,10 +113,20 @@ class Manifest {
 
 /// One unit of text as it appears on the page, in READING order.
 class DisplayUnit {
-  DisplayUnit({required this.id, required this.text, required this.isHeading});
+  DisplayUnit({
+    required this.id,
+    required this.text,
+    required this.isHeading,
+    required this.blockId,
+  });
   final String id;
   final String text;
   final bool isHeading;
+
+  /// The block this unit came out of. Sentences of one paragraph share it,
+  /// which is the whole basis of paragraph-at-a-time skipping: sentence ids
+  /// run chapter-wide (s1..s200) and carry no grouping of their own.
+  final String blockId;
 }
 
 /// One unit as it is SPOKEN, in playback order, with its offsets.
@@ -130,11 +147,63 @@ class Timing {
   final int endMs;
 
   factory Timing.fromJson(Map<String, dynamic> j) => Timing(
-        sid: j['sid'] as String,
-        kind: j['kind'] as String? ?? 'sentence',
-        startMs: j['start_ms'] as int,
-        endMs: j['end_ms'] as int,
-      );
+    sid: j['sid'] as String,
+    kind: j['kind'] as String? ?? 'sentence',
+    startMs: j['start_ms'] as int,
+    endMs: j['end_ms'] as int,
+  );
+}
+
+/// One figure, as `figures/figures.json` describes it.
+///
+/// Mirrors shared/schemas/figures.schema.json. The phone only reads this:
+/// descriptions are written on the PC by Stage 4 and baked into the audio by
+/// Stage 5, so nothing here can be changed from the phone without the book
+/// being made again.
+class FigureInfo {
+  const FigureInfo({
+    required this.id,
+    required this.chapter,
+    required this.file,
+    required this.status,
+    this.caption,
+    this.description,
+    this.model,
+    this.edited = false,
+  });
+
+  final String id;
+  final int chapter;
+
+  /// File name inside `figures/`.
+  final String file;
+
+  /// `done`, `pending` or `skipped`.
+  final String status;
+  final String? caption;
+  final String? description;
+
+  /// Which model wrote it, for the credit line on designs 5 and 17.
+  final String? model;
+  final bool edited;
+
+  /// Described, and with something to say.
+  bool get isDescribed =>
+      status == 'done' && (description ?? '').trim().isNotEmpty;
+
+  /// What the voice says, and so what the Reader must show.
+  String get spoken => (description ?? '').trim();
+
+  factory FigureInfo.fromJson(Map<String, dynamic> j) => FigureInfo(
+    id: j['id'] as String,
+    chapter: j['chapter'] as int? ?? 1,
+    file: j['file'] as String? ?? '',
+    status: j['status'] as String? ?? 'pending',
+    caption: j['caption'] as String?,
+    description: j['description'] as String?,
+    model: j['model'] as String?,
+    edited: j['edited'] as bool? ?? false,
+  );
 }
 
 class ChapterContent {
@@ -142,45 +211,167 @@ class ChapterContent {
   final String title;
   final List<DisplayUnit> units;
 
-  factory ChapterContent.fromJson(Map<String, dynamic> j) {
+  /// [figures] maps figure_id to the description Stage 4 wrote, read from
+  /// figures/figures.json. Passed in rather than read here, because one file
+  /// serves the whole book while this parses a single chapter.
+  factory ChapterContent.fromJson(
+    Map<String, dynamic> j, {
+    Map<String, String> figures = const {},
+  }) {
     final units = <DisplayUnit>[];
     for (final raw in (j['blocks'] as List? ?? const [])) {
       final block = (raw as Map).cast<String, dynamic>();
+      // A figure block is identified by figure_id rather than id.
+      final blockId = (block['id'] ?? block['figure_id'] ?? '') as String;
       switch (block['type']) {
         case 'heading':
-          units.add(DisplayUnit(
-            id: block['id'] as String,
-            text: block['text'] as String? ?? '',
-            isHeading: true,
-          ));
+          units.add(
+            DisplayUnit(
+              id: block['id'] as String,
+              text: block['text'] as String? ?? '',
+              isHeading: true,
+              blockId: blockId,
+            ),
+          );
         case 'paragraph':
         case 'footnote':
           for (final s in (block['sentences'] as List? ?? const [])) {
             final sentence = (s as Map).cast<String, dynamic>();
-            units.add(DisplayUnit(
-              id: sentence['id'] as String,
-              text: sentence['text'] as String? ?? '',
-              isHeading: false,
-            ));
+            units.add(
+              DisplayUnit(
+                id: sentence['id'] as String,
+                text: sentence['text'] as String? ?? '',
+                isHeading: false,
+                blockId: blockId,
+              ),
+            );
           }
         case 'table':
           for (final r in (block['rows'] as List? ?? const [])) {
             final row = (r as Map).cast<String, dynamic>();
-            units.add(DisplayUnit(
-              id: row['id'] as String,
-              text: row['text'] as String? ?? '',
-              isHeading: false,
-            ));
+            units.add(
+              DisplayUnit(
+                id: row['id'] as String,
+                text: row['text'] as String? ?? '',
+                isHeading: false,
+                blockId: blockId,
+              ),
+            );
           }
         case 'figure':
-          units.add(DisplayUnit(
-            id: block['figure_id'] as String,
-            text: '[figure]',
-            isHeading: false,
-          ));
+          final figureId = block['figure_id'] as String;
+          units.add(
+            DisplayUnit(
+              id: figureId,
+              // The description Stage 4 wrote, which is also what Stage 5
+              // baked into the audio. Showing "[figure]" while the voice
+              // reads a real description would put the read-along highlight
+              // on text that is not being spoken.
+              text: figures[figureId] ?? '[figure]',
+              isHeading: false,
+              blockId: blockId,
+            ),
+          );
       }
     }
     return ChapterContent(title: j['title'] as String? ?? '', units: units);
+  }
+}
+
+/// What a sentence or paragraph step resolved to.
+sealed class Step {
+  const Step();
+}
+
+/// Seek to this unit.
+class StepTo extends Step {
+  const StepTo(this.unit);
+  final Timing unit;
+}
+
+/// Ran off the end of the chapter; the caller should advance.
+class StepToNextChapter extends Step {
+  const StepToNextChapter();
+}
+
+/// Nothing to do — no timings, or nothing is loaded.
+class StepNowhere extends Step {
+  const StepNowhere();
+}
+
+/// Sentence- and paragraph-at-a-time navigation — README §8's "skip sentence
+/// or paragraph".
+///
+/// Pure arithmetic over PLAYBACK order, deliberately separate from the player
+/// so it can be tested without a device. Playback order, not reading order,
+/// because what you are stepping through is what you hear: a footnote is read
+/// right after the sentence referencing it, so in playback order it is simply
+/// the next unit.
+class UnitSteps {
+  UnitSteps({required this.entries, required this.blockOf});
+
+  final List<Timing> entries;
+
+  /// sid -> the block the unit came out of. Sentences of one paragraph share
+  /// a block id; sentence ids run chapter-wide and carry no grouping.
+  final Map<String, String> blockOf;
+
+  /// Past this far into a unit, "previous" restarts it rather than stepping
+  /// back — the same rule as the previous-chapter button, and the reason
+  /// tapping back once replays the line you just missed.
+  static const restartThresholdMs = 1500;
+
+  int indexOf(String? sid) =>
+      sid == null ? -1 : entries.indexWhere((e) => e.sid == sid);
+
+  Step nextSentence(String? sid) {
+    if (entries.isEmpty) return const StepNowhere();
+    final i = indexOf(sid);
+    if (i < 0) return StepTo(entries.first);
+    if (i + 1 < entries.length) return StepTo(entries[i + 1]);
+    return const StepToNextChapter();
+  }
+
+  Step previousSentence(String? sid, int positionMs) {
+    if (entries.isEmpty) return const StepNowhere();
+    final i = indexOf(sid);
+    if (i < 0) return StepTo(entries.first);
+    final into = positionMs - entries[i].startMs;
+    if (i == 0 || into > restartThresholdMs) return StepTo(entries[i]);
+    return StepTo(entries[i - 1]);
+  }
+
+  Step nextParagraph(String? sid) {
+    if (entries.isEmpty) return const StepNowhere();
+    final i = indexOf(sid);
+    if (i < 0) return StepTo(entries.first);
+    final here = blockOf[entries[i].sid];
+    for (var j = i + 1; j < entries.length; j++) {
+      if (blockOf[entries[j].sid] != here) return StepTo(entries[j]);
+    }
+    return const StepToNextChapter();
+  }
+
+  Step previousParagraph(String? sid, int positionMs) {
+    if (entries.isEmpty) return const StepNowhere();
+    final i = indexOf(sid);
+    if (i < 0) return StepTo(entries.first);
+
+    final start = blockStart(i);
+    final into = positionMs - entries[start].startMs;
+    if (start == 0 || into > restartThresholdMs) return StepTo(entries[start]);
+    return StepTo(entries[blockStart(start - 1)]);
+  }
+
+  /// First unit of the block that [i] belongs to, walking back in playback
+  /// order.
+  int blockStart(int i) {
+    final block = blockOf[entries[i].sid];
+    var start = i;
+    while (start > 0 && blockOf[entries[start - 1].sid] == block) {
+      start--;
+    }
+    return start;
   }
 }
 
@@ -247,16 +438,55 @@ class UnpackedBook {
   Future<ChapterContent> content(String chapterId) async {
     final file = File('${dir.path}/content/$chapterId.json');
     return ChapterContent.fromJson(
-        jsonDecode(await file.readAsString()) as Map<String, dynamic>);
+      jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+      figures: {
+        for (final f in (await figures()).values)
+          if (f.isDescribed) f.id: f.spoken,
+      },
+    );
   }
+
+  Map<String, FigureInfo>? _figures;
+
+  /// Every figure in the book, by figure_id, from figures/figures.json.
+  ///
+  /// Cached: one file serves the whole book, and it would otherwise be read
+  /// once per chapter opened. A package made before Phase 5, or one whose
+  /// figures were never described, simply has none — and the Reader falls
+  /// back to "[figure]", which is what the audio does too.
+  Future<Map<String, FigureInfo>> figures() async {
+    final cached = _figures;
+    if (cached != null) return cached;
+
+    final file = File('${dir.path}/figures/figures.json');
+    final out = <String, FigureInfo>{};
+    if (file.existsSync()) {
+      try {
+        final raw = jsonDecode(await file.readAsString());
+        for (final f in ((raw as Map)['figures'] as List? ?? const [])) {
+          final figure = FigureInfo.fromJson((f as Map).cast<String, dynamic>());
+          out[figure.id] = figure;
+        }
+      } catch (_) {
+        // A malformed figures.json costs the descriptions, not the book.
+      }
+    }
+    return _figures = out;
+  }
+
+  /// Where a figure's picture lives inside the unpacked package.
+  File figureImage(FigureInfo figure) =>
+      File('${dir.path}/figures/${figure.file}');
 
   Future<TimingIndex> timings(String chapterId) async {
     final file = File('${dir.path}/audio/$chapterId.timings.json');
     if (!file.existsSync()) return TimingIndex(const []);
     final raw = jsonDecode(await file.readAsString()) as List;
-    return TimingIndex(raw
-        .map((e) => Timing.fromJson((e as Map).cast<String, dynamic>()))
-        .toList());
+    return TimingIndex(
+      raw
+          .map((e) => Timing.fromJson((e as Map).cast<String, dynamic>()))
+          .toList(),
+    );
   }
 
   /// Unpack a .narr into [target], skipping the work if it is already there.
@@ -274,7 +504,8 @@ class UnpackedBook {
     return UnpackedBook(
       dir: target,
       manifest: Manifest.fromJson(
-          jsonDecode(await manifestFile.readAsString()) as Map<String, dynamic>),
+        jsonDecode(await manifestFile.readAsString()) as Map<String, dynamic>,
+      ),
     );
   }
 }

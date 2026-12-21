@@ -1,223 +1,215 @@
 /// Reader with live highlight — UI design pages 4 and 7.
 ///
-/// The highlight is driven by PLAYBACK order (timings.json tells us which id is
+/// The highlight is driven by PLAYBACK order (timings.json says which id is
 /// being spoken) but drawn in READING order (the text as it sits on the page).
-/// The sentence id is what joins the two.
+/// The sentence id joins the two. A footnote is where they differ: it prints at
+/// the foot of the page but is read right after the sentence referencing it.
+///
+/// Sibling of the Player view (page 3); both observe one PlaybackController.
 library;
-
-import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
-import 'package:just_audio/just_audio.dart';
 
 import '../../core/library.dart';
+import '../../core/playback.dart';
+import '../../core/preferences.dart';
 import '../../narr.dart';
 import '../../theme.dart';
+import '../../widgets/play_pause_icon.dart';
+import '../../widgets/skip_icon.dart';
+import 'chapters_screen.dart';
+import 'figure_card.dart';
+import 'figure_screen.dart';
+import 'speed_sleep_sheet.dart';
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
     super.key,
     required this.library,
-    required this.entry,
-    required this.chapter,
+    required this.playback,
   });
 
   final Library library;
-  final LibraryEntry entry;
-  final ChapterRef chapter;
+  final PlaybackController playback;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
 class _PlayerScreenState extends State<PlayerScreen> {
-  final _player = AudioPlayer();
-  final _scrollController = ScrollController();
   final _keys = <String, GlobalKey>{};
+  String? _lastScrolledTo;
 
-  ChapterContent? _content;
-  TimingIndex? _timings;
-  String? _currentSid;
-  String? _error;
+  /// The book's figures, by figure_id. Read once when the screen opens
+  /// rather than per frame — the Reader rebuilds on every position tick.
+  Map<String, FigureInfo> _figures = const {};
 
-  /// True when you have scrolled away from the sentence being spoken, which is
-  /// what puts the "Back to current sentence" button on screen.
-  bool _followingPlayback = true;
-  Timer? _saveTimer;
+  /// True while the view follows playback. Scrolling by hand detaches it, which
+  /// is what puts "Back to current sentence" on screen.
+  bool _following = true;
+
+  PlaybackController get p => widget.playback;
 
   @override
   void initState() {
     super.initState();
-    _open();
+    p.addListener(_onPlayback);
+    _loadFigures();
   }
 
-  Future<void> _open() async {
-    try {
-      final content = await widget.entry.book.content(widget.chapter.id);
-      final timings = await widget.entry.book.timings(widget.chapter.id);
-      for (final u in content.units) {
-        _keys[u.id] = GlobalKey();
-      }
-      await _player.setFilePath(
-          widget.entry.book.audioFile(widget.chapter.id).path);
-
-      // Resume where we left off, if this is the chapter we were in.
-      final p = widget.entry.progress;
-      if (p != null && p.chapterId == widget.chapter.id) {
-        final resumeAt = _resumePosition(p, timings);
-        if (resumeAt > 0) {
-          await _player.seek(Duration(milliseconds: resumeAt));
-        }
-      }
-
-      _player.positionStream.listen(_onPosition);
-      // Save every few seconds rather than on every frame.
-      _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
-
-      if (mounted) {
-        setState(() {
-          _content = content;
-          _timings = timings;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    }
+  Future<void> _loadFigures() async {
+    final entry = p.entry;
+    if (entry == null) return;
+    final figures = await entry.book.figures();
+    if (mounted) setState(() => _figures = figures);
   }
 
-  /// Where to resume from.
-  ///
-  /// Prefers the saved SENTENCE, because a re-voiced book has entirely different
-  /// timestamps but the same sentence ids. Falls back to the raw position when
-  /// the book has been re-segmented since - different ids, so the sid would land
-  /// somewhere arbitrary.
-  int _resumePosition(Progress p, TimingIndex timings) {
-    if (p.trustsSid(widget.entry.manifest.segmenterVersion)) {
-      final t = timings.forSid(p.sid);
-      if (t != null) return (t.startMs - seekLeadMs).clamp(0, 1 << 30);
-    }
-    return p.positionMs;
+  @override
+  void dispose() {
+    p.removeListener(_onPlayback);
+    super.dispose();
   }
 
-  void _onPosition(Duration position) {
-    final index = _timings;
-    if (index == null) return;
-    // nearestAtOrBefore, not at(): landing in one of the 150ms gaps between
-    // units should keep showing the sentence just spoken, not blank out.
-    final unit = index.nearestAtOrBefore(position.inMilliseconds);
-    if (unit != null && unit.sid != _currentSid) {
-      setState(() => _currentSid = unit.sid);
-      if (_followingPlayback) _scrollTo(unit.sid);
+  void _onPlayback() {
+    final sid = p.currentSid;
+    if (sid != null && sid != _lastScrolledTo && _following) {
+      _lastScrolledTo = sid;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollTo(sid));
     }
+    if (mounted) setState(() {});
   }
 
   void _scrollTo(String sid) {
     final ctx = _keys[sid]?.currentContext;
     if (ctx == null) return;
-    Scrollable.ensureVisible(ctx,
-        duration: const Duration(milliseconds: 300), alignment: 0.32);
-  }
-
-  Future<void> _seekToSid(String sid) async {
-    final t = _timings?.forSid(sid);
-    if (t == null) return;
-    // Aim into the silence before the sentence so an overshoot cannot clip its
-    // first word. Stage 5 leaves the gap for exactly this.
-    await _player.seek(
-        Duration(milliseconds: (t.startMs - seekLeadMs).clamp(0, 1 << 30)));
-    setState(() => _followingPlayback = true);
-    if (!_player.playing) _player.play(); // never awaited - see CONTEXT.md
-  }
-
-  Future<void> _save() async {
-    final sid = _currentSid;
-    if (sid == null) return;
-    await widget.library.saveProgress(Progress(
-      bookId: widget.entry.manifest.bookId,
-      chapterId: widget.chapter.id,
-      sid: sid,
-      positionMs: _player.position.inMilliseconds,
-      updatedAt: DateTime.now(),
-      segmenterVersion: widget.entry.manifest.segmenterVersion,
-    ));
-  }
-
-  @override
-  void dispose() {
-    _saveTimer?.cancel();
-    _save();
-    _player.dispose();
-    _scrollController.dispose();
-    super.dispose();
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 300),
+      alignment: 0.32,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final content = p.content;
+    final chapter = p.chapter;
+    final entry = p.entry;
 
-    if (_error != null) {
+    if (content == null || chapter == null || entry == null) {
       return Scaffold(
-        appBar: AppBar(title: Text(widget.chapter.title)),
-        body: Padding(padding: const EdgeInsets.all(24), child: Text(_error!)),
-      );
-    }
-    final content = _content;
-    if (content == null) {
-      return Scaffold(
-        appBar: AppBar(),
+        appBar: AppBar(leading: const BackButton()),
         body: const Center(child: CircularProgressIndicator()),
       );
+    }
+    for (final u in content.units) {
+      _keys.putIfAbsent(u.id, GlobalKey.new);
     }
 
     return Scaffold(
       appBar: AppBar(
         leading: const BackButton(),
+        centerTitle: true,
         title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.chapter.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium),
             Text(
-              'Chapter ${widget.chapter.n}',
-              style:
-                  theme.textTheme.bodySmall?.copyWith(color: AppColors.muted),
+              chapter.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium,
+            ),
+            Text(
+              // has_page_numbers is false for EPUB, so this says which chapter
+              // rather than inventing a page number.
+              'Chapter ${chapter.n}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: AppColors.muted,
+              ),
             ),
           ],
         ),
-        centerTitle: true,
+        actions: [
+          IconButton(
+            tooltip: 'Chapters',
+            icon: const Icon(Icons.list),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => ChaptersScreen(
+                  library: widget.library,
+                  playback: p,
+                  entry: entry,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: Stack(
         children: [
           NotificationListener<UserScrollNotification>(
             onNotification: (n) {
-              // Scrolling by hand detaches the view from playback; the button
-              // below brings it back.
-              if (n.direction != ScrollDirection.idle && _followingPlayback) {
-                setState(() => _followingPlayback = false);
+              if (n.direction != ScrollDirection.idle && _following) {
+                setState(() => _following = false);
               }
               return false;
             },
             child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(22, 10, 22, 150),
+              padding: const EdgeInsets.fromLTRB(22, 10, 22, 170),
               itemCount: content.units.length,
-              itemBuilder: (context, i) =>
-                  _Unit(
-                unit: content.units[i],
-                isCurrent: content.units[i].id == _currentSid,
-                anchor: _keys[content.units[i].id]!,
-                onTap: () => _seekToSid(content.units[i].id),
-              ),
+              itemBuilder: (context, i) {
+                final u = content.units[i];
+                final size = PreferencesScope.of(context).readingTextSize;
+                final isCurrent = u.id == p.currentSid;
+
+                // A figure is not a line of prose and is not drawn as one:
+                // design page 5 gives it a card with the picture above the
+                // words. The id is the discriminator because that is what
+                // the chapter JSON carries — a figure block's unit id is its
+                // figure_id.
+                final figure = _figures[u.id];
+                if (figure != null) {
+                  return FigureCard(
+                    key: _keys[u.id],
+                    entry: entry,
+                    figure: figure,
+                    unit: u,
+                    size: size,
+                    isCurrent: isCurrent,
+                    onTap: () {
+                      setState(() => _following = true);
+                      p.seekToSid(u.id);
+                    },
+                    onOpen: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => FigureScreen(
+                          entry: entry,
+                          figure: figure,
+                          playback: p,
+                        ),
+                      ),
+                    ),
+                  );
+                }
+
+                return _Unit(
+                  unit: u,
+                  size: size,
+                  isCurrent: isCurrent,
+                  anchor: _keys[u.id]!,
+                  onTap: () {
+                    setState(() => _following = true);
+                    p.seekToSid(u.id);
+                  },
+                );
+              },
             ),
           ),
-          if (!_followingPlayback && _currentSid != null)
+          if (!_following && p.currentSid != null)
             Positioned(
               left: 0,
               right: 0,
-              bottom: 96,
+              bottom: 118,
               child: Center(
                 child: FilledButton.tonalIcon(
                   style: FilledButton.styleFrom(
@@ -225,8 +217,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 18),
                   ),
                   onPressed: () {
-                    setState(() => _followingPlayback = true);
-                    _scrollTo(_currentSid!);
+                    setState(() => _following = true);
+                    _scrollTo(p.currentSid!);
                   },
                   icon: const Icon(Icons.arrow_downward, size: 18),
                   label: const Text('Back to current sentence'),
@@ -235,11 +227,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
           Align(
             alignment: Alignment.bottomCenter,
-            // Opaque behind the card: the list scrolls underneath, and a
-            // sliver of text showing below the controls looks like a bug.
+            // Opaque: the list scrolls underneath, and a sliver of text
+            // showing below the controls reads as a bug.
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: _MiniControls(player: _player),
+              color: theme.scaffoldBackgroundColor,
+              child: _MiniControls(playback: p),
             ),
           ),
         ],
@@ -251,12 +243,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
 class _Unit extends StatelessWidget {
   const _Unit({
     required this.unit,
+    required this.size,
     required this.isCurrent,
     required this.anchor,
     required this.onTap,
   });
 
   final DisplayUnit unit;
+  final double size;
   final bool isCurrent;
   final GlobalKey anchor;
   final VoidCallback onTap;
@@ -270,27 +264,40 @@ class _Unit extends StatelessWidget {
       padding: EdgeInsets.only(bottom: unit.isHeading ? 16 : 10, top: 2),
       child: GestureDetector(
         onTap: onTap,
-        child: Container(
+        // The highlight moves on every sentence — once every few seconds for
+        // as long as you listen — so it is the one animation in the app that
+        // has to be right. Snapping between two sentences reads as a flicker
+        // and pulls the eye off the line being read; a short fade lets the
+        // highlight look like it travelled there. Deliberately shorter than
+        // the shortest sentence Stage 3 will emit, so it always finishes
+        // before the next one starts.
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
           decoration: BoxDecoration(
+            // Transparent rather than null: a null lerps from the theme's
+            // default and flashes a surface colour on the way.
             color: isCurrent
-                ? theme.colorScheme.primary.withValues(alpha: dark ? 0.22 : 0.12)
-                : null,
+                ? theme.colorScheme.primary.withValues(
+                    alpha: dark ? 0.24 : 0.13,
+                  )
+                : theme.colorScheme.primary.withValues(alpha: 0),
             borderRadius: BorderRadius.circular(6),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          child: Text(
-            unit.text,
+          child: AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
             style: TextStyle(
               fontFamily: readingFontFamily,
-              fontSize: unit.isHeading ? 21 : 18,
+              fontSize: unit.isHeading ? size * 1.17 : size,
               height: 1.52,
               fontWeight: unit.isHeading ? FontWeight.w700 : FontWeight.w400,
-              // The designs grey out text already read; the current sentence is
-              // full strength.
               color: isCurrent
                   ? theme.colorScheme.onSurface
-                  : theme.colorScheme.onSurface.withValues(alpha: 0.82),
+                  : theme.colorScheme.onSurface.withValues(alpha: 0.78),
             ),
+            child: Text(unit.text),
           ),
         ),
       ),
@@ -299,23 +306,23 @@ class _Unit extends StatelessWidget {
 }
 
 class _MiniControls extends StatelessWidget {
-  const _MiniControls({required this.player});
-  final AudioPlayer player;
+  const _MiniControls({required this.playback});
+  final PlaybackController playback;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
         child: Card(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+            padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
             child: StreamBuilder<Duration>(
-              stream: player.positionStream,
+              stream: playback.positionStream,
               builder: (context, snap) {
                 final pos = snap.data ?? Duration.zero;
-                final total = player.duration ?? Duration.zero;
+                final total = playback.duration;
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -330,33 +337,42 @@ class _MiniControls extends StatelessWidget {
                       ),
                     ),
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        IconButton(
-                          icon: const Icon(Icons.replay_10),
+                        TextButton(
                           onPressed: () =>
-                              player.seek(pos - const Duration(seconds: 10)),
+                              showSpeedSleepSheet(context, playback),
+                          child: Text(
+                            '${playback.speed.toStringAsFixed(playback.speed % 1 == 0 ? 1 : 2)}×',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
-                        StreamBuilder<PlayerState>(
-                          stream: player.playerStateStream,
-                          builder: (context, s) {
-                            final playing = s.data?.playing ?? false;
-                            return IconButton.filled(
-                              iconSize: 30,
-                              icon: Icon(
-                                  playing ? Icons.pause : Icons.play_arrow),
-                              // play() is not awaited anywhere: in just_audio it
-                              // completes when playback STOPS, so awaiting it
-                              // would hang until the chapter ended.
-                              onPressed: () =>
-                                  playing ? player.pause() : player.play(),
-                            );
-                          },
+                        const Spacer(),
+                        IconButton(
+                          icon: SkipIcon(
+                            seconds: playback.skip.inSeconds,
+                            forward: false,
+                          ),
+                          onPressed: playback.skipBack,
+                        ),
+                        IconButton.filled(
+                          iconSize: 26,
+                          icon: PlayPauseIcon(playing: playback.playing),
+                          onPressed: playback.toggle,
                         ),
                         IconButton(
-                          icon: const Icon(Icons.forward_10),
-                          onPressed: () =>
-                              player.seek(pos + const Duration(seconds: 10)),
+                          icon: SkipIcon(
+                            seconds: playback.skip.inSeconds,
+                            forward: true,
+                          ),
+                          onPressed: playback.skipForward,
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          tooltip: 'Player',
+                          icon: const Icon(Icons.keyboard_arrow_up),
+                          onPressed: () => Navigator.of(context).pop(),
                         ),
                       ],
                     ),

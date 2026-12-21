@@ -7,53 +7,73 @@ import '../../core/library.dart';
 import '../../narr.dart';
 import '../../theme.dart';
 import '../../widgets/book_cover.dart';
+import '../../core/playback.dart';
 import '../reader/player_screen.dart';
+import '../reader/player_view.dart';
 
 class BookDetailScreen extends StatefulWidget {
   const BookDetailScreen({
     super.key,
     required this.library,
+    required this.playback,
     required this.entry,
+    this.heroTag,
   });
 
   final Library library;
+  final PlaybackController playback;
   final LibraryEntry entry;
+
+  /// The cover this screen's cover flew from — see [PlayerView.heroTag].
+  final Object? heroTag;
 
   @override
   State<BookDetailScreen> createState() => _BookDetailScreenState();
 }
 
 class _BookDetailScreenState extends State<BookDetailScreen> {
-  LibraryEntry get _entry =>
-      widget.library.entries.firstWhere(
-        (e) => e.manifest.bookId == widget.entry.manifest.bookId,
-        orElse: () => widget.entry,
-      );
+  LibraryEntry get _entry => widget.library.entries.firstWhere(
+    (e) => e.manifest.bookId == widget.entry.manifest.bookId,
+    orElse: () => widget.entry,
+  );
 
   List<ChapterRef> get _playable => _entry.manifest.chapters
       .where((c) => widget.entry.book.audioFile(c.id).existsSync())
       .toList();
 
-  Future<void> _open(ChapterRef chapter) async {
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => PlayerScreen(
-        library: widget.library,
-        entry: _entry,
-        chapter: chapter,
+  /// [readAlong] picks which of the two sibling views opens: the Reader shows
+  /// the whole chapter, the Player shows the cover and three lines.
+  Future<void> _open(ChapterRef chapter, {bool readAlong = false}) async {
+    await widget.playback.open(_entry, chapter, autoplay: !readAlong);
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => readAlong
+            ? PlayerScreen(library: widget.library, playback: widget.playback)
+            // The same tag it received: the cover carries on from this screen
+            // to the player, so the flight is one continuous movement from the
+            // grid tile the user tapped.
+            : PlayerView(
+                library: widget.library,
+                playback: widget.playback,
+                heroTag: widget.heroTag,
+              ),
       ),
-    ));
+    );
     if (mounted) setState(() {});
   }
 
-  Future<void> _continue() async {
+  Future<void> _continue({bool readAlong = false}) async {
     final progress = _entry.progress;
     final chapters = _playable;
     if (chapters.isEmpty) return;
     final target = progress == null
         ? chapters.first
-        : chapters.firstWhere((c) => c.id == progress.chapterId,
-            orElse: () => chapters.first);
-    await _open(target);
+        : chapters.firstWhere(
+            (c) => c.id == progress.chapterId,
+            orElse: () => chapters.first,
+          );
+    await _open(target, readAlong: readAlong);
   }
 
   @override
@@ -79,15 +99,19 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
                 paletteSeed: m.paletteSeed,
                 aspectRatio: 0.72,
                 titleSize: 24,
+                heroTag: widget.heroTag,
               ),
             ),
           ),
           const SizedBox(height: 22),
           Center(
-            child: Text(m.title,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w800)),
+            child: Text(
+              m.title,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
           ),
           const SizedBox(height: 6),
           Center(
@@ -100,23 +124,28 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
                 // page numbers.
                 m.hasPageNumbers ? 'PDF' : 'EPUB',
               ].join(' · '),
-              style:
-                  theme.textTheme.bodyMedium?.copyWith(color: AppColors.muted),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: AppColors.muted,
+              ),
             ),
           ),
           const SizedBox(height: 22),
           if (current != null) ...[
             Row(
               children: [
-                Text('Chapter ${current.n} of ${m.chapters.length}',
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(color: AppColors.muted)),
+                Text(
+                  'Chapter ${current.n} of ${m.chapters.length}',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: AppColors.muted,
+                  ),
+                ),
                 const Spacer(),
                 Text(
                   '${(entry.fraction * 100).round()}% · '
                   '${entry.remaining.inMinutes} min left',
-                  style: theme.textTheme.bodyMedium
-                      ?.copyWith(color: AppColors.muted),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: AppColors.muted,
+                  ),
                 ),
               ],
             ),
@@ -143,7 +172,9 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: playable.isEmpty ? null : _continue,
+                  onPressed: playable.isEmpty
+                      ? null
+                      : () => _continue(readAlong: true),
                   icon: const Icon(Icons.menu_book_outlined),
                   label: const Text('Read along'),
                 ),
@@ -168,7 +199,8 @@ class _BookDetailScreenState extends State<BookDetailScreen> {
                 Divider(height: 1, color: theme.colorScheme.outlineVariant),
                 _Row(
                   label: 'On this phone',
-                  value: '${playable.length} of ${m.chapters.length} '
+                  value:
+                      '${playable.length} of ${m.chapters.length} '
                       'chapters have audio',
                 ),
               ],
@@ -211,15 +243,19 @@ class _Row extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       child: Row(
         children: [
-          Text(label,
-              style:
-                  theme.textTheme.bodyMedium?.copyWith(color: AppColors.muted)),
+          Text(
+            label,
+            style: theme.textTheme.bodyMedium?.copyWith(color: AppColors.muted),
+          ),
           const Spacer(),
           Flexible(
-            child: Text(value,
-                textAlign: TextAlign.right,
-                style: theme.textTheme.bodyMedium
-                    ?.copyWith(fontWeight: FontWeight.w700)),
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ),
         ],
       ),
@@ -253,10 +289,12 @@ class _ChapterRow extends StatelessWidget {
           children: [
             SizedBox(
               width: 30,
-              child: Text('${chapter.n}',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: playing ? theme.colorScheme.primary : AppColors.muted,
-                  )),
+              child: Text(
+                '${chapter.n}',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: playing ? theme.colorScheme.primary : AppColors.muted,
+                ),
+              ),
             ),
             Expanded(
               child: Text(
@@ -267,8 +305,8 @@ class _ChapterRow extends StatelessWidget {
                   color: playing
                       ? theme.colorScheme.primary
                       : hasAudio
-                          ? null
-                          : AppColors.muted,
+                      ? null
+                      : AppColors.muted,
                   fontWeight: playing ? FontWeight.w700 : null,
                 ),
               ),
@@ -278,11 +316,10 @@ class _ChapterRow extends StatelessWidget {
               !hasAudio
                   ? 'no audio'
                   : state.isNotEmpty
-                      ? state
-                      : '$minutes min',
+                  ? state
+                  : '$minutes min',
               style: theme.textTheme.bodySmall?.copyWith(
-                color:
-                    playing ? theme.colorScheme.primary : AppColors.muted,
+                color: playing ? theme.colorScheme.primary : AppColors.muted,
                 fontWeight: playing ? FontWeight.w700 : null,
               ),
             ),

@@ -29,6 +29,14 @@ cases = [
   ("figures",  "bad status value",              lambda d: d["figures"][0].__setitem__("status","maybe")),
   ("progress", "missing updated_at",            lambda d: d.pop("updated_at")),
   ("progress", "sid is a free string",          lambda d: d.__setitem__("sid","chapter three")),
+  ("progress", "chapter_id as a number",        lambda d: d.__setitem__("chapter_id",3)),
+  ("progress", "chapter_id without the stem",   lambda d: d.__setitem__("chapter_id","012")),
+  ("progress", "speed as a string",             lambda d: d.__setitem__("speed","1.5x")),
+  ("progress", "speed past the top of the range",lambda d: d.__setitem__("speed",4)),
+  ("progress", "speed below the bottom",        lambda d: d.__setitem__("speed",0.1)),
+  # Optional fields are ABSENT when unset, never null: the schema types them
+  # and forbids additional properties, so null is not a legal "no value".
+  ("progress", "speed sent as null",            lambda d: d.__setitem__("speed",None)),
 ]
 
 bad = 0

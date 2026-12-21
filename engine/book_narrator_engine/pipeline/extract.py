@@ -67,6 +67,11 @@ class RawBlock:
     rows: list[list[str]] = field(default_factory=list)
     src: str | None = None                           # figures
     caption: str | None = None
+    #: Where the figure was on the page, for PDFs. Stage 4 needs this to crop
+    #: the image out again; EPUB figures carry `src` instead and leave these
+    #: None, which is also what the chapter schema says ("Absent for EPUB").
+    page: int | None = None
+    bbox: tuple[float, float, float, float] | None = None
 
     @property
     def char_count(self) -> int:

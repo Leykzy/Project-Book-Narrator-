@@ -56,7 +56,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["engine", "id"],
       "properties": {
-        "engine": { "enum": ["kokoro", "chatterbox"] },
+        "engine": { "enum": ["kokoro", "pocket", "nano"] },
         "id":     { "description": "Kokoro voice id (e.g. bm_daniel) or the name of a cloned Chatterbox voice.", "type": "string" },
         "label":  { "description": "Display name for the UI, e.g. 'Daniel'.", "type": "string" },
         "accent": { "enum": ["british", "american", "other"] },

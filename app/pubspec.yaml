@@ -41,6 +41,12 @@ dependencies:
   drift: ^2.31.0
   sqlite3_flutter_libs: ^0.5.42
   shared_preferences: ^2.5.5
+  file_picker: ^11.0.3
+  path: ^1.9.1
+  nsd: ^5.0.0
+  dio: ^5.11.1
+  web_socket_channel: ^3.0.3
+  desktop_drop: ^0.8.4
 
 dev_dependencies:
   flutter_test:
@@ -69,19 +75,12 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/
+    # Listed one by one rather than as the whole folder: 'assets/' would also
+    # bundle assets/fonts, which the fonts: section already handles, and would
+    # ship the unlicensed Torus demo files we no longer use.
+    - assets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.narr
 
   fonts:
-    - family: Torus
-      fonts:
-        - asset: assets/fonts/Torus-Regular.otf
-          weight: 400
-        - asset: assets/fonts/Torus-SemiBold.otf
-          weight: 600
-        - asset: assets/fonts/Torus-Bold.otf
-          weight: 700
-        - asset: assets/fonts/Torus-Heavy.otf
-          weight: 800
     - family: Nunito
       fonts:
         - asset: assets/fonts/Nunito-Regular.ttf

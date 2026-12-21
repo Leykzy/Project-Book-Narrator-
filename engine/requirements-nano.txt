@@ -1,0 +1,60 @@
+# The Chatterbox Nano environment — Phase 6. NOT part of pyproject.toml.
+#
+# The SECOND expressive engine. Pocket TTS (requirements-pocket.txt) is the
+# default one — ~6x faster on a third of the memory, and it won the blind
+# listening test. Nano is kept beside it because it is the more theatrical
+# reader, and which of the two suits a book is a judgement rather than a
+# measurement. A book picks: see `engine_for` in engines/tts.py.
+#
+# Nano only. Full Chatterbox (~20x realtime) and Turbo (2.2x slower than Nano
+# for MORE memory) were measured, rejected, and their weights deleted —
+# 14 GB of cache and a 2 GB virtualenv. CONTEXT §30 records why.
+#
+# ** INSTALL FROM GIT, NOT PyPI. ** This is the trap. `nano=True` exists on
+# chatterbox-tts git master only. PyPI's latest release, 0.1.7, ships
+# `chatterbox.tts_turbo` WITHOUT it — so a pip install succeeds, `import
+# chatterbox` succeeds, and `from_pretrained(nano=True)` then fails on an
+# unexpected keyword. That is why the environment is `.venv-cbmaster` and
+# why `NanoEngine.available()` checks the signature rather than the import.
+#
+# Chatterbox cannot share an environment with Kokoro:
+#
+#     chatterbox-tts  requires numpy >=1.24,<2.0
+#     kokoro-onnx     requires numpy >=2.0.2
+#
+# Declaring both makes the project unresolvable and `uv sync` then installs
+# nothing at all, including the engine's own dependencies. So this one lives
+# apart and is spoken to over a pipe, by
+# book_narrator_engine/engines/nano_worker.py.
+#
+# Build it with:
+#
+#     uv venv --python 3.11 engine/.venv-cbmaster
+#     uv pip install --python engine/.venv-cbmaster/Scripts/python.exe \
+#         -r engine/requirements-nano.txt
+#
+# The weights (~3 GB) download from HuggingFace on first use and are cached
+# in ~/.cache/huggingface. Nano's cache is self-contained — it carries its
+# own tokenizer, `conds.pt` and vocoder — so deleting the base
+# `ResembleAI/chatterbox` repo does not break it. That was verified, not
+# assumed, before those 14 GB were removed.
+#
+# Chatterbox was retired by Resemble in August 2026: the MIT code and weights
+# stay public as an archive, with no further updates. That is a reason not to
+# build the ONLY expressive path on it — which is why Pocket TTS is the
+# default — but not a reason to drop it.
+
+chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git
+
+# Not optional, and not pulled in by chatterbox-tts. Without it
+# `from_pretrained` dies with "'NoneType' object is not callable" —
+# chatterbox calls perth.PerthImplicitWatermarker(), perth sets that to None
+# when its own import fails, and perth's import failure is swallowed by a
+# bare `except ImportError`. Three layers between the symptom and the cause,
+# so it is written down here instead of rediscovered.
+resemble-perth
+
+# perth/perth_net/__init__.py does `from pkg_resources import resource_filename`.
+# pkg_resources ships inside setuptools and was REMOVED in setuptools 81, so
+# a current setuptools installs cleanly and still leaves perth broken.
+setuptools<81

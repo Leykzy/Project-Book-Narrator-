@@ -3,27 +3,32 @@ library;
 
 import 'package:flutter/material.dart';
 
-/// The UI typeface, as drawn: Torus.
+/// The UI typeface.
 ///
-/// The bundled Torus is the Fontspring DEMO, which carries only ~96 codepoints -
-/// ASCII and nothing else. It has no curly quotes, no en or em dash, no
-/// ellipsis, and no accented letters, so on its own it renders "Sun Tzŭ" as
-/// "Sun Tz□" and turns every quotation mark in a Gutenberg text into a box.
+/// NUNITO, not Torus — and the reason is worth recording so nobody "restores"
+/// Torus without re-checking.
 ///
-/// Hence [uiFontFallback]. Flutter falls through per GLYPH, not per string, so
-/// ASCII renders in Torus and anything it lacks comes from Nunito - which is
-/// also the closest free match to Torus, so the seam is hard to see.
+/// The bundled Torus is the Fontspring DEMO. It carries only ~96 codepoints,
+/// and 28 of those are a DEMO watermark badge rather than the real glyph:
 ///
-/// Both are one constant each on purpose. A real Torus licence, or a decision
-/// to ship this to anyone, is a one-line change here rather than a hunt through
-/// every widget.
-const String uiFontFamily = 'Torus';
-const List<String> uiFontFallback = ['Nunito'];
+///   ! " ' # $ % & ( ) * + - / < = > @ [ \ ] ^ _ ` { | } ~   and the digit 4
+///
+/// They are present in the cmap, so a coverage check passes and
+/// fontFamilyFallback does NOT rescue them — Flutter only falls back for
+/// MISSING glyphs. On screen "76%" rendered as a badge, and "Chapter 4" or
+/// "14 min" would too. Stripping them to force a fallback works for symbols
+/// but splits numbers across two fonts, which looks broken.
+///
+/// Nunito is the closest free match to Torus: same rounded-geometric feel,
+/// full Unicode, and a real licence. Switching back is one line here — a
+/// licensed Torus with complete outlines would just work.
+const String uiFontFamily = 'Nunito';
+const List<String> uiFontFallback = <String>[];
 
-/// The reading typeface. Book text is exactly where the demo font's missing
-/// glyphs would show, so the reader never uses Torus - full Unicode only.
+/// The reading typeface. Book text needs curly quotes, dashes and accents,
+/// none of which the demo Torus has at all.
 const String readingFontFamily = 'Nunito';
-const List<String> readingFontFallback = [];
+const List<String> readingFontFallback = <String>[];
 
 /// Kept for the cover, which sets the title like a book jacket.
 const String coverFontFamily = 'Nunito';
@@ -149,24 +154,24 @@ ThemeData _base(ColorScheme scheme, Color background) {
 }
 
 ThemeData lightTheme() => _base(
-      const ColorScheme.light(
-        primary: AppColors.primary,
-        onPrimary: Colors.white,
-        surface: AppColors.surface,
-        onSurface: AppColors.onSurface,
-        outlineVariant: AppColors.divider,
-        error: AppColors.danger,
-      ),
-      AppColors.background,
-    );
+  const ColorScheme.light(
+    primary: AppColors.primary,
+    onPrimary: Colors.white,
+    surface: AppColors.surface,
+    onSurface: AppColors.onSurface,
+    outlineVariant: AppColors.divider,
+    error: AppColors.danger,
+  ),
+  AppColors.background,
+);
 
 ThemeData darkTheme() => _base(
-      const ColorScheme.dark(
-        primary: AppColors.primaryDark,
-        onPrimary: Color(0xFF10203F),
-        surface: AppColors.surfaceDark,
-        onSurface: AppColors.onSurfaceDark,
-        outlineVariant: AppColors.dividerDark,
-      ),
-      AppColors.backgroundDark,
-    );
+  const ColorScheme.dark(
+    primary: AppColors.primaryDark,
+    onPrimary: Color(0xFF10203F),
+    surface: AppColors.surfaceDark,
+    onSurface: AppColors.onSurfaceDark,
+    outlineVariant: AppColors.dividerDark,
+  ),
+  AppColors.backgroundDark,
+);

@@ -5,10 +5,13 @@
   "description": "Where you are in one book. Deliberately NOT inside the .narr package - it syncs on its own, so re-processing a book with a different voice never costs you your place.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["book_id", "chapter", "sid", "position_ms", "updated_at", "device"],
+  "required": ["book_id", "chapter_id", "sid", "position_ms", "updated_at", "device"],
   "properties": {
     "book_id":  { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "chapter":  { "type": "integer", "minimum": 1 },
+    "chapter_id": {
+      "description": "Filename stem of the chapter, e.g. 'ch_012'. Matches manifest.chapters[].id, which is stored explicitly for exactly this reason - Python and Dart never have to agree on a format string, and nothing has to map a chapter number back to a file.",
+      "type": "string", "pattern": "^ch_[0-9]{3,}$"
+    },
     "sid": {
       "description": "The sentence you had reached. This is the durable anchor: changing the voice rewrites every millisecond in the book, but the sentence ids survive, so playback resumes in the right place.",
       "type": "string", "pattern": "^(b[0-9]+|s[0-9]+|fig_[0-9]{4,})$"
@@ -22,6 +25,10 @@
       "type": "string"
     },
     "finished":   { "description": "Set once the last chapter is played to the end. Drives the Finished filter in the library.", "type": "boolean", "default": false },
+    "speed": {
+      "description": "Playback speed for THIS book, overriding the global default. A preference rather than a position, and it is here rather than in its own record for two reasons: it is per-book, so it needs the same book_id key, and it has no timestamp of its own, so it relies on this record's updated_at to resolve newest-wins. Absent means the device's default speed applies - which is not the same as 1.0, because a book you never adjusted should follow the default if you later change it.",
+      "type": "number", "minimum": 0.5, "maximum": 3.0
+    },
     "updated_at": { "description": "UTC. Conflicts resolve by newest wins - the only rule needed when a book is only ever open in one place at a time.", "type": "string", "format": "date-time" },
     "device":     { "description": "Which device wrote this, e.g. 'phone' or 'pc'. For display and debugging; it plays no part in conflict resolution.", "type": "string" }
   }

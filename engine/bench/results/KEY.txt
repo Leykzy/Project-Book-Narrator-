@@ -1,0 +1,4 @@
+Which model made which recording. Listen first, then read this.
+
+  C = Chatterbox Nano (110M, GPT-2 small)
+  D = Kyutai Pocket TTS (100M)

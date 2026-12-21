@@ -323,3 +323,250 @@ def test_encoder_is_not_left_running_when_synthesis_fails(tmp_path):
     )
     with pytest.raises(RuntimeError):
         syn.synthesize_chapter(chapter, tmp_path, engine=Exploding(), workers=1)
+
+
+# ---- chapter-level loudness ----------------------------------------------
+
+
+class QuietEngine(FakeEngine):
+    """A tone at a realistic Pocket-TTS output level: faithful to a quiet clip."""
+
+    def synth(self, text, voice, speed=1.0):
+        return super().synth(text, voice, speed) * 0.1
+
+
+class UnevenEngine(FakeEngine):
+    """Loud and quiet sentences in alternation.
+
+    This is what an expressive engine sounds like, and what per-sentence
+    normalisation destroys: the difference between the lines IS the reading.
+    """
+
+    def synth(self, text, voice, speed=1.0):
+        clip = super().synth(text, voice, speed)
+        loud = len(self.calls) % 2 == 1
+        return clip * (1.0 if loud else 0.1)
+
+
+def test_gain_hits_the_loudness_target_when_the_peaks_allow_it():
+    # 10 LU below target, with peaks far from the ceiling: take all 10 dB.
+    quiet = syn.LOUDNESS_TARGET_LUFS - 10.0
+    assert syn._loudness_gain_db(quiet, -20.0) == pytest.approx(10.0)
+
+
+def test_gain_is_held_back_by_the_true_peak_ceiling():
+    """An engine that normalises its own sentences upward lands here: quiet
+    overall, but already near full scale, so the loudness target is
+    unreachable without clipping and the ceiling wins."""
+    quiet = syn.LOUDNESS_TARGET_LUFS - 10.0
+    # Wants +10 dB for loudness, but the peak is already at -0.5 dBTP, so
+    # only -1.0 dB is available before the -1.5 ceiling.
+    assert syn._loudness_gain_db(quiet, -0.5) == pytest.approx(-1.0)
+
+
+def test_silence_is_left_alone():
+    """Below the BS.1770 gate the measurement is meaningless; boosting it by
+    the difference would amplify nothing but noise."""
+    assert syn._loudness_gain_db(-91.0, -80.0) == 0.0
+
+
+def test_gain_never_pushes_the_peak_past_the_ceiling():
+    for lufs in (-40.0, -30.0, -23.0, -16.0, -9.0):
+        for peak in (-30.0, -12.0, -3.0, -1.5, -0.1):
+            gain = syn._loudness_gain_db(lufs, peak)
+            assert peak + gain <= syn.TRUE_PEAK_CEILING_DBTP + 1e-9
+
+
+@needs_ffmpeg
+def test_a_quiet_chapter_is_brought_up(tmp_path):
+    """The real failure this fixes: Pocket TTS tracks its reference clip
+    faithfully, so a quiet recording yielded a quiet audiobook."""
+    res = syn.synthesize_chapter(_chapter(), tmp_path, engine=QuietEngine(), workers=2)
+    assert res.measured_lufs is not None, "loudness was not measured"
+    assert res.gain_db > 6.0, f"a quiet chapter got only {res.gain_db:.1f} dB"
+    assert res.audio_path.is_file()
+
+
+@needs_ffmpeg
+def test_normalisation_can_be_turned_off(tmp_path):
+    res = syn.synthesize_chapter(
+        _chapter(), tmp_path, engine=QuietEngine(), workers=2,
+        normalise_loudness=False,
+    )
+    assert res.measured_lufs is None
+    assert res.gain_db == 0.0
+    assert res.audio_path.is_file()
+
+
+@needs_ffmpeg
+def test_relative_dynamics_between_sentences_survive(tmp_path):
+    """ONE gain for the chapter, not one per sentence.
+
+    The loud lines must stay about 20 dB above the quiet ones after
+    normalisation. Per-sentence normalisation would flatten that ratio to
+    1.0, which is the whole reason this is done at chapter level.
+    """
+    chapter = c.Chapter(
+        chapter=1, id="ch_001", title="t",
+        blocks=[c.ParagraphBlock(id="b1", sentences=[
+            c.Sentence(id=f"s{i}", text="A reasonably long sentence of narration.")
+            for i in range(1, 9)
+        ])],
+    )
+    res = syn.synthesize_chapter(chapter, tmp_path, engine=UnevenEngine(), workers=1)
+
+    timings = json.loads(res.timings_path.read_text(encoding="utf-8"))
+    decoded = tmp_path / "decoded.f32"
+    subprocess.run(
+        [shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
+         "-i", str(res.audio_path), "-f", "f32le", "-ac", "1",
+         "-ar", str(SAMPLE_RATE), str(decoded)],
+        check=True, capture_output=True,
+    )
+    samples = np.fromfile(decoded, dtype="<f4")
+
+    def rms_of(t):
+        a = int(t["start_ms"] * SAMPLE_RATE / 1000)
+        b = int(t["end_ms"] * SAMPLE_RATE / 1000)
+        chunk = samples[a:b]
+        return float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2))) if chunk.size else 0.0
+
+    levels = [rms_of(t) for t in timings]
+    loud = [x for i, x in enumerate(levels) if i % 2 == 0 and x > 0]
+    quiet = [x for i, x in enumerate(levels) if i % 2 == 1 and x > 0]
+    assert loud and quiet
+    ratio = (sum(loud) / len(loud)) / (sum(quiet) / len(quiet))
+    assert ratio > 4.0, (
+        f"loud sentences are only {ratio:.1f}x the quiet ones; the chapter has "
+        f"been flattened, which means normalisation is happening per sentence"
+    )
+
+
+@needs_ffmpeg
+def test_the_raw_scratch_file_is_always_cleaned_up(tmp_path):
+    syn.synthesize_chapter(_chapter(), tmp_path, engine=QuietEngine(), workers=2)
+    assert not list(tmp_path.glob("*.raw.f32")), "raw scratch file was left behind"
+
+
+@needs_ffmpeg
+def test_the_raw_scratch_file_is_cleaned_up_when_synthesis_fails(tmp_path):
+    class Exploding(QuietEngine):
+        def synth(self, text, voice, speed=1.0):
+            if len(self.calls) >= 3:
+                raise RuntimeError("engine died")
+            return super().synth(text, voice, speed)
+
+    chapter = c.Chapter(
+        chapter=1, id="ch_001", title="t",
+        blocks=[c.ParagraphBlock(id="b1", sentences=[
+            c.Sentence(id=f"s{i}", text="Some narration here.") for i in range(1, 30)
+        ])],
+    )
+    with pytest.raises(RuntimeError):
+        syn.synthesize_chapter(chapter, tmp_path, engine=Exploding(), workers=1)
+    assert not list(tmp_path.glob("*.raw.f32")), "raw scratch file was left behind"
+
+
+@needs_ffmpeg
+def test_chapters_recorded_at_different_levels_end_up_alike(tmp_path):
+    """The property a listener actually notices.
+
+    An audiobook whose chapters step up and down in volume is worse than one
+    that is uniformly a little quiet, which is why the target is -20 LUFS and
+    not the louder -16: -16 is unreachable for speech with a high
+    peak-to-loudness ratio, so some chapters would hit it and others would
+    stop at the peak ceiling, and the book would be uneven.
+    """
+    from book_narrator_engine import loudness as L
+
+    def chapter_at(level):
+        class AtLevel(FakeEngine):
+            def synth(self, text, voice, speed=1.0):
+                return super().synth(text, voice, speed) * level
+
+        chapter = c.Chapter(
+            chapter=1, id="ch_001", title="t",
+            blocks=[c.ParagraphBlock(id="b1", sentences=[
+                c.Sentence(id=f"s{i}", text="A reasonably long sentence of narration.")
+                for i in range(1, 13)
+            ])],
+        )
+        out = tmp_path / f"level_{level}"
+        out.mkdir(parents=True, exist_ok=True)
+        res = syn.synthesize_chapter(chapter, out, engine=AtLevel(), workers=2)
+        return L.measure(res.audio_path)
+
+    soft = chapter_at(0.05)
+    strong = chapter_at(0.9)
+    assert soft is not None and strong is not None
+    assert abs(soft.lufs - strong.lufs) < 1.0, (
+        f"a quiet chapter came out at {soft.lufs:.1f} LUFS and a loud one at "
+        f"{strong.lufs:.1f}; the book would step in volume between chapters"
+    )
+
+
+class PeakyEngine(FakeEngine):
+    """Quiet speech-level tone with sharp transients - a high peak-to-
+    loudness ratio, which is what the LibriVox voice measured (~24 LU) and
+    what made the old rule leave chapters at different levels."""
+
+    def __init__(self, level=1.0, body=0.3, click=0.6):
+        super().__init__()
+        self.level = level
+        # Defaults put the peak-to-loudness ratio near 24 LU - Karen
+        # Savage's. `body=0.08, click=0.9` is the pathological case (>35 LU)
+        # that the limiter cap exists for.
+        self.body = body
+        self.click = click
+
+    def synth(self, text, voice, speed=1.0):
+        clip = super().synth(text, voice, speed) * self.body
+        clip[:: SAMPLE_RATE // 8] = self.click   # a click every 125 ms
+        return (clip * self.level).astype(np.float32)
+
+
+@needs_ffmpeg
+def test_a_peaky_chapter_reaches_target_without_clipping(tmp_path):
+    from book_narrator_engine import loudness as L
+
+    res = syn.synthesize_chapter(_chapter(), tmp_path, engine=PeakyEngine(), workers=2)
+    after = L.measure(res.audio_path)
+    assert res.peak_limited, "material this peaky should have needed the limiter"
+    assert 0.0 < res.limit_db <= L.MAX_LIMIT_DB
+    assert after.lufs == pytest.approx(L.TARGET_LUFS, abs=1.0)
+    assert after.true_peak_dbtp <= L.TRUE_PEAK_CEILING_DBTP + 0.3
+
+
+@needs_ffmpeg
+def test_peaky_chapters_at_different_levels_land_together(tmp_path):
+    """The bug a real book found: ten chapters of one voice spread over
+    2.2 LU because each stopped at its own peak ceiling. With the limiter
+    they must agree."""
+    from book_narrator_engine import loudness as L
+
+    measured = []
+    for level in (0.3, 0.6, 1.0):
+        out = tmp_path / f"l{level}"
+        out.mkdir()
+        res = syn.synthesize_chapter(
+            _chapter(), out, engine=PeakyEngine(level), workers=2
+        )
+        measured.append(L.measure(res.audio_path).lufs)
+    spread = max(measured) - min(measured)
+    assert spread < 1.0, f"peaky chapters still spread {spread:.2f} LU: {measured}"
+
+
+@needs_ffmpeg
+def test_pathologically_peaky_material_hits_the_cap_and_says_so(tmp_path):
+    """Past MAX_LIMIT_DB the chapter falls short of target rather than having
+    its consonants crushed - and reports exactly how far the limiter went."""
+    from book_narrator_engine import loudness as L
+
+    res = syn.synthesize_chapter(
+        _chapter(), tmp_path, engine=PeakyEngine(body=0.08, click=0.9), workers=2
+    )
+    after = L.measure(res.audio_path)
+    assert res.limit_db == pytest.approx(L.MAX_LIMIT_DB)
+    assert after.lufs < L.TARGET_LUFS - 1.0
+    assert after.true_peak_dbtp <= L.TRUE_PEAK_CEILING_DBTP + 0.3
+

@@ -297,5 +297,255 @@ def package(
         console.print("\n[green]verified[/] - every chapter has content, audio and timings")
 
 
+@app.command()
+def serve(
+    packages: Path = typer.Option(Path("packages"), help="Where the .narr files live."),
+    db: Path = typer.Option(Path("work/sync.db"), help="Devices and synced progress."),
+    port: int = typer.Option(8766, help="README §3 fixes this port for the phone."),
+    no_mdns: bool = typer.Option(False, "--no-mdns", help="Skip the mDNS advertisement."),
+    pair_now: bool = typer.Option(
+        False,
+        "--pair-now",
+        help="Print a pairing code at startup. Stands in for the desktop app's "
+        "pairing screen until it exists.",
+    ),
+) -> None:
+    """Serve packages to the phone over the home Wi-Fi (README §7.1).
+
+    Listens on 0.0.0.0 so the phone can reach it, but refuses any request that
+    does not come from a private address - see sync/server.py.
+    """
+    import contextlib
+
+    import uvicorn
+
+    from .sync import build
+    from .sync.discovery import advertise, local_ip
+
+    app_, store, pairing = build(packages_dir=packages, db_path=db)
+    books = store.books()
+
+    console.print(f"[bold]Book Narrator sync[/]  {len(books)} book(s) in {packages}")
+    for b in books:
+        console.print(
+            f"  {b.title[:46]:<46} {b.chapters_with_audio}/{b.chapters} ch "
+            f"{b.size_bytes / 1e6:6.1f} MB"
+        )
+
+    paired = store.devices()
+    console.print()
+    if paired:
+        console.print(f"[dim]paired: {', '.join(d['name'] for d in paired)}[/]")
+    else:
+        console.print(
+            "[yellow]No device paired yet.[/] Open pairing from the desktop app "
+            "when it exists; until then use --pair-now to print a code."
+        )
+
+    with contextlib.ExitStack() as stack:
+        address = (
+            local_ip() if no_mdns else stack.enter_context(advertise(port))
+        )
+        console.print()
+        console.print(
+            f"  listening on [bold]http://{address}:{port}[/]"
+            + ("" if no_mdns else "   (advertised as _booknarrator._tcp)")
+        )
+        if pair_now:
+            console.print(f"  pairing code [bold]{pairing.open()}[/]  (3 minutes)")
+        uvicorn.run(app_, host="0.0.0.0", port=port, log_level="warning")
+
+
+@app.command()
+def engine(
+    work: Path = typer.Option(Path("work"), help="Intermediate output per book."),
+    packages: Path = typer.Option(Path("packages"), help="Finished .narr files."),
+    originals: Path = typer.Option(
+        Path("originals"),
+        help="Where source books are kept, so a job can always be re-run.",
+    ),
+    voices: Path = typer.Option(
+        Path("voices"),
+        help="Cloned Chatterbox voices and their reference clips.",
+    ),
+    watch: Path = typer.Option(
+        Path.home() / "Documents" / "Book Narrator Inbox",
+        help="Drop a book in here and it is processed on its own.",
+    ),
+    no_watch: bool = typer.Option(
+        False, "--no-watch", help="Do not watch a folder for new books."
+    ),
+    db: Path = typer.Option(Path("work/jobs.db"), help="The processing queue."),
+    sync_db: Path = typer.Option(Path("work/sync.db"), help="Devices and progress."),
+    port: int = typer.Option(8765, help="README §3 fixes this port for the desktop app."),
+    sync_port: int = typer.Option(8766, help="The phone-facing sync server."),
+    no_sync: bool = typer.Option(False, "--no-sync", help="Engine only, no phone server."),
+    no_mdns: bool = typer.Option(False, "--no-mdns", help="Skip the mDNS advertisement."),
+) -> None:
+    """Run the processing engine, its API, and the phone sync server.
+
+    Two servers, one process, because they share the library and the pairing
+    code: the engine API on 127.0.0.1 for the desktop app, and the phone's
+    sync server on the home network. Settings' "keep the engine running when
+    the window is closed" is this process, not the UI.
+    """
+    import uvicorn
+
+    import threading
+
+    from .jobs import Broadcaster, JobRunner, JobStore, WatchFolder, create_app
+    from .jobs.pipeline import EnginePipeline
+    from .sync.discovery import advertise, local_ip
+    from .sync.server import PairingWindow
+    from .sync.server import create_app as create_sync_app
+    from .sync.store import SyncStore
+
+    jobs = JobStore(db)
+    sync = SyncStore(db_path=sync_db, packages_dir=packages)
+    bus = Broadcaster()
+    # One pairing window shared by both servers: the desktop app shows the
+    # code (design page 25) and the phone redeems it on the sync server, so
+    # they have to be the same object in the same process.
+    pairing = PairingWindow()
+
+    runner = JobRunner(
+        jobs,
+        EnginePipeline(work=work, packages=packages, voices=voices),
+        on_change=bus.publish,
+    )
+    api = create_app(
+        jobs=jobs, runner=runner, sync_store=sync, originals=originals,
+        broadcaster=bus, pairing=pairing,
+        watch_folder=None if no_watch else watch,
+        voices_dir=voices,
+    )
+
+    watcher: WatchFolder | None = None
+    if not no_watch:
+        watcher = WatchFolder(
+            watch,
+            originals=originals,
+            store=jobs,
+            packages=packages,
+            on_queued=runner.nudge,
+        )
+        watcher.start()
+
+    runner.start()
+    waiting = jobs.active()
+    console.print("[bold]Book Narrator engine[/]")
+    console.print(f"  {len(sync.books())} book(s) ready, {len(waiting)} in the queue")
+    if watcher is not None:
+        console.print(f"  watching [bold]{watcher.folder}[/]")
+    for j in waiting:
+        console.print(f"    {j.title[:44]:<44} {j.status.value} · {j.stage.label}")
+
+    sync_server: uvicorn.Server | None = None
+    sync_thread: threading.Thread | None = None
+    if not no_sync:
+        # The queue is handed to the sync server so a phone can send a book
+        # to this PC (README §7.1's POST /books). Same process, so it is the
+        # same queue the desktop app adds to and the same runner drains.
+        sync_app = create_sync_app(
+            sync, pairing, jobs=jobs, originals=originals, on_queued=runner.nudge
+        )
+        sync_server = uvicorn.Server(
+            uvicorn.Config(
+                sync_app, host="0.0.0.0", port=sync_port, log_level="warning"
+            )
+        )
+        sync_thread = threading.Thread(
+            target=sync_server.run, name="sync-server", daemon=True
+        )
+        sync_thread.start()
+
+    console.print()
+    console.print(f"  engine  [bold]http://127.0.0.1:{port}[/]   (desktop app only)")
+    if not no_sync:
+        console.print(
+            f"  phones  [bold]http://{local_ip()}:{sync_port}[/]   "
+            f"{len(sync.devices())} paired"
+        )
+
+    import contextlib
+
+    try:
+        with contextlib.ExitStack() as stack:
+            if not no_sync and not no_mdns:
+                stack.enter_context(advertise(sync_port))
+            uvicorn.run(api, host="127.0.0.1", port=port, log_level="warning")
+    finally:
+        if sync_server is not None:
+            sync_server.should_exit = True
+        if sync_thread is not None:
+            sync_thread.join(timeout=5)
+        if watcher is not None:
+            watcher.stop()
+        runner.stop()
+        jobs.close()
+        sync.close()
+
+
+@app.command()
+def relevel_voices(
+    voices: Path = typer.Option(
+        Path("voices"), help="The voice store. Same default as `engine`."
+    ),
+    voice: str = typer.Option(None, help="Just this one voice id. Default: all."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Say what would change without writing anything."
+    ),
+) -> None:
+    """Bring stored voice clips to the standard level (CONTEXT §31).
+
+    Pocket TTS reproduces the LEVEL of its reference clip, so a quiet clip
+    makes a quiet audiobook. Clips imported before levelling existed sit at
+    whatever level they arrived at; this brings them into line.
+
+    Safe to run repeatedly - a clip already at target is left untouched.
+    """
+    from .store.voices import VoiceStore
+
+    store = VoiceStore(voices)
+    if not store.all():
+        console.print(f"[yellow]No voices in {voices}[/]")
+        return
+
+    if dry_run:
+        from . import loudness as L
+
+        console.print(f"Target is {L.TARGET_LUFS:.0f} LUFS.\n")
+        for stored in store.all():
+            path = store.root / stored.file
+            if not path.is_file():
+                console.print(f"  {stored.id}: [red]clip missing[/]")
+                continue
+            measured = L.measure(path)
+            if measured is None:
+                console.print(f"  {stored.id}: [yellow]cannot measure[/]")
+                continue
+            gain = L.gain_db(measured)
+            verdict = (
+                "already level" if abs(gain) < L.MIN_GAIN_DB else f"would move {gain:+.1f} dB"
+            )
+            console.print(
+                f"  {stored.id}: {measured.lufs:6.1f} LUFS · {verdict}"
+            )
+        return
+
+    changed = store.relevel(voice)
+    if not changed:
+        console.print("[green]Nothing to do[/] - every clip is already at level.")
+        return
+    for voice_id, gain in changed:
+        note = (
+            "  [yellow](large - re-importing the original would be cleaner)[/]"
+            if abs(gain) > 12.0
+            else ""
+        )
+        console.print(f"  {voice_id}: {gain:+.1f} dB{note}")
+    console.print(f"\n[green]Relevelled {len(changed)} clip(s)[/]")
+
+
 if __name__ == "__main__":
     app()

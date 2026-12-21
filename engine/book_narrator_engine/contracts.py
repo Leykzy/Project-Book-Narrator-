@@ -138,7 +138,7 @@ class Source(Strict):
 
 
 class Voice(Strict):
-    engine: Literal["kokoro", "chatterbox"]
+    engine: Literal["kokoro", "pocket", "nano"]
     id: str
     label: str | None = None
     accent: Literal["british", "american", "other"] | None = None
@@ -217,10 +217,17 @@ class Figures(Strict):
 
 class Progress(Strict):
     book_id: SHA256
-    chapter: int = Field(ge=1)
+    # The chapter's filename stem, not its number. manifest.chapters[].id is
+    # stored explicitly so Python and Dart never have to agree on a format
+    # string; progress keys on the same thing for the same reason.
+    chapter_id: str = Field(pattern=r"^ch_[0-9]{3,}$")
     sid: SpeakableId
     position_ms: int = Field(ge=0)
     segmenter_version: str | None = None
     finished: bool = False
+    # A preference, not a position - but per-book, and with no timestamp of its
+    # own, so it rides this record and borrows its updated_at for newest-wins.
+    # See the note in progress.schema.json.
+    speed: float | None = Field(default=None, ge=0.5, le=3.0)
     updated_at: datetime
     device: str

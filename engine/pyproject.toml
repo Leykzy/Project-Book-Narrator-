@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Turns a book into text, audio and per-sentence timings. Runs on the PC."
 requires-python = ">=3.11,<3.12"
 dependencies = [
+  # Phases 1-2: reading books and turning them into text.
   "pymupdf>=1.24",
   "ebooklib>=0.18",
   "beautifulsoup4>=4.12",
@@ -11,10 +12,45 @@ dependencies = [
   "pydantic>=2.7",
   "typer>=0.12",
   "rich>=13.7",
+  # Phase 4: the engine API, the LAN sync server and its discovery. These
+  # were installed into the venv as they were needed and never declared, so
+  # `uv sync` on a fresh clone produced an engine that died at
+  # `import fastapi`. That is invisible on the machine that built it and
+  # breaks for everyone else.
+  "fastapi>=0.115",
+  # [standard] for the websockets implementation behind /ws/jobs.
+  "uvicorn[standard]>=0.30",
+  "zeroconf>=0.132",
+  # Multipart form parsing, which is how a phone uploads a book.
+  "python-multipart>=0.0.9",
+  # The models. Not optional: without them stage 2 cannot read a scan and
+  # stage 5 cannot say a word, so an engine that installs without these is
+  # not an engine. They are large, and that is the nature of the project.
+  "kokoro-onnx>=0.6.1",
+  "onnxruntime>=1.20",
+  "soundfile>=0.13",
+  "paddleocr>=3.0",
+  "paddlepaddle>=3.0",
 ]
 
 [project.optional-dependencies]
-dev = ["jsonschema>=4.22", "pytest>=8.0"]
+# httpx is not imported directly; Starlette's TestClient is built on it.
+dev = ["jsonschema>=4.22", "pytest>=8.0", "httpx>=0.27"]
+
+# NOTE: Chatterbox is deliberately NOT an extra here, and must not become
+# one. It cannot share an environment with Kokoro:
+#
+#   chatterbox-tts 0.1.7 requires numpy >=1.24,<2.0
+#   kokoro-onnx    0.6.1 requires numpy >=2.0.2
+#
+# There is no version of numpy that satisfies both, so declaring Chatterbox
+# alongside Kokoro makes the whole project unresolvable — `uv sync` refuses
+# to install anything at all, including the engine's own dependencies.
+#
+# It lives in its own interpreter at `engine/.venv-chatterbox` (numpy 1.26.4,
+# torch 2.6.0), which is how a book gets to be voiced by EITHER engine
+# without the two ever meeting. Phase 6 drives it as a subprocess rather than
+# importing it. See CONTEXT.md.
 
 [project.scripts]
 book-narrator = "book_narrator_engine.cli:app"

@@ -1,0 +1,50 @@
+# The Pocket TTS environment — Phase 6. NOT part of pyproject.toml.
+#
+# Pocket TTS is the expressive engine: the one a book uses when it wants a
+# particular voice rather than one of Kokoro's fixed ones. Kokoro stays the
+# default. It was chosen over Chatterbox on measurement and a listening
+# test — CONTEXT §30 has both.
+#
+# It lives apart for the same reason Chatterbox does: it brings its own torch
+# and a numpy >= 2 stack, and making the engine resolve against all of that
+# is how `uv sync` ended up installing nothing at all once before. So it is
+# spoken to over a pipe, by book_narrator_engine/engines/pocket_worker.py.
+#
+# Build it with:
+#
+#     uv venv --python 3.11 engine/.venv-pocket
+#     uv pip install --python engine/.venv-pocket/Scripts/python.exe \
+#         -r engine/requirements-pocket.txt
+#
+# The weights (~400 MB) download from HuggingFace on first use and are cached
+# in ~/.cache/huggingface, with voice states in ~/.cache/pocket_tts.
+#
+# **The model is gated.** kyutai/pocket-tts requires accepting its terms on
+# HuggingFace and then an authenticated client:
+#
+#     hf auth login
+#
+# Run that yourself — the token belongs in ~/.cache/huggingface/token and
+# nowhere else. Note that passing `--token` on the command line leaves the
+# token in PowerShell history; `Clear-History` and deleting
+# (Get-PSReadlineOption).HistorySavePath clears it.
+#
+# **Licensing, for Phase 7.** The code is Apache-2.0 but the WEIGHTS are
+# CC-BY-4.0 — attribution required, which is a weaker claim than MIT and has
+# to be honoured in the public repository. Chatterbox's weights were MIT.
+
+pocket-tts==4.0.1
+
+# Pinned exactly, not floored. pocket-tts 4.x moved the voice catalogue into
+# `pocket_tts.utils.utils._ORIGINS_OF_PREDEFINED_VOICES`, and `pocket.py`
+# mirrors those 21 English names as voice ids. A minor release that renames
+# or drops one would make an id the API advertises point at nothing, and the
+# failure would land at stage 5, hours into a book. Bump this deliberately
+# and re-check `PRESET_VOICES` when you do.
+
+# Brought in by pocket-tts, recorded here because these are the versions the
+# measurements in CONTEXT §30 were taken on:
+#     torch==2.15.0
+#     numpy==2.4.6
+#     soundfile==0.14.0
+#     huggingface-hub==2.7.0
