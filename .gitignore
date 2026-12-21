@@ -30,3 +30,10 @@ app/windows/flutter/ephemeral/
 # Cloned voices are recordings of real people, and this repository is going public.
 /voices/
 /packaging/windows/out/
+
+# Private: development notes, machine-specific settings, crash logs
+CONTEXT.md
+.vscode/settings.json
+hs_err_pid*.log
+replay_pid*.log
+engine/bench/results/*.log
